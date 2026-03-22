@@ -1,0 +1,73 @@
+{
+  "name": "business-finder-app",
+  "version": "1.3.0",
+  "main": "electron_main.js",
+  "puppeteer": {
+    "skip_chromium_download": true
+  },
+  "scripts": {
+    "dev": "vite",
+    "electron": "wait-on http://localhost:5173 && electron .",
+    "start": "concurrently \"npm run dev\" \"npm run electron\"",
+    "build:vue": "vite build",
+    "dist": "npm run build:vue && electron-builder"
+  },
+"build": {
+    "appId": "com.business.finder",
+    "productName": "Business Finder",
+    "asar": true,
+    "asarUnpack": [
+        "node_modules/**",
+        "helpers/**",
+        "scrapers/**"
+    ],
+    "files": [
+        "dist/**",
+        "electron_main.js",
+        "preload.js",
+        "helpers/**",
+        "scrapers/**",
+        "assets/**",
+        "node_modules/**"
+    ],
+    "extraResources": [],
+    "directories": {
+        "buildResources": "build",
+        "output": "release"
+    },
+    "win": {
+        "icon": "build/icons/map.ico",
+        "target": [
+            {
+                "target": "dir"
+            }
+        ]
+    }
+},
+  "dependencies": {
+    "axios": "^1.13.5",
+    "debug": "^4.4.3",
+    "electron-log": "^5.4.3",
+    "firebase": "^12.9.0",
+    "mime-types": "^3.0.2",
+    "nodemailer": "^8.0.1",
+    "puppeteer": "^19.11.1",
+    "puppeteer-core": "^19.11.1",
+    "qrcode": "^1.5.4",
+    "vue": "^3.5.0",
+    "vue-router": "^4.5.1",
+    "whatsapp-web.js": "^1.34.6",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.0.1",
+    "autoprefixer": "^10.4.21",
+    "concurrently": "^8.2.0",
+    "electron": "^38.0.0",
+    "electron-builder": "^24.13.3",
+    "postcss": "^8.5.6",
+    "tailwindcss": "^3.4.14",
+    "vite": "^7.1.4",
+    "wait-on": "^8.0.4"
+  }
+}

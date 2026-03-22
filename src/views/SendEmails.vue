@@ -1,0 +1,520 @@
+<template>
+    <router-link to="/home" class="inline-block mb-4">
+        <svg xmlns="http://www.w3.org/2000/svg" height="28px" viewBox="0 -960 960 960" width="28px" fill="#fff"
+            class="back-icon fixed left-8 top-8">
+            <path d="m313-440 224 224-57 56-320-320 320-320 57 56-224 224h487v80H313Z" />
+        </svg>
+    </router-link>
+
+    <div v-if="loading" class="fixed inset-0 z-50 bg-white bg-opacity-80 flex flex-col items-center justify-center">
+        <div class="loader mb-4"></div>
+        <p class="text-lg font-bold text-gray-700 text-center px-4">{{ currentStatus }}</p>
+        <p v-if="isSending" class="mt-2 text-sm text-gray-500 font-mono">
+            Processed: {{ processedCount }} / {{ totalTargetCount }}
+        </p>
+    </div>
+
+    <div class="flex flex-col justify-center items-center min-h-screen bg-gray-100 p-6 pointer-events-none">
+
+        <div class="bg-white rounded-2xl shadow-lg p-8 w-full max-w-3xl pointer-events-auto" id="main-box">
+            <h1 class="text-3xl font-extrabold mb-2 text-center text-gray-800">Email Bulk Sender</h1>
+            <p class="text-center text-sm text-gray-400 mb-8">Send emails to many recipients at once</p>
+
+            <!-- Results Summary Card -->
+            <div v-if="campaignResult" class="mb-6 rounded-xl border-2 border-blue-300 bg-blue-50 p-5">
+                <div class="flex items-center justify-between mb-3">
+                    <h3 class="text-lg font-bold text-blue-800">
+                        <i class="fas fa-chart-bar mr-2"></i> Campaign Results
+                    </h3>
+                    <button @click="campaignResult = null" class="text-gray-400 hover:text-gray-600 text-xs">
+                        <i class="fas fa-times"></i> Dismiss
+                    </button>
+                </div>
+                <div class="grid grid-cols-3 gap-3 text-center mb-4">
+                    <div class="bg-white rounded-lg p-3 border border-blue-200">
+                        <p class="text-2xl font-extrabold text-gray-800">{{ campaignResult.total }}</p>
+                        <p class="text-xs text-gray-500 font-semibold mt-1">Total</p>
+                    </div>
+                    <div class="bg-white rounded-lg p-3 border border-green-200">
+                        <p class="text-2xl font-extrabold text-green-600">{{ campaignResult.sent }}</p>
+                        <p class="text-xs text-gray-500 font-semibold mt-1">✅ Sent</p>
+                    </div>
+                    <div class="bg-white rounded-lg p-3 border border-red-200">
+                        <p class="text-2xl font-extrabold text-red-500">{{ campaignResult.failed }}</p>
+                        <p class="text-xs text-gray-500 font-semibold mt-1">❌ Failed</p>
+                    </div>
+                </div>
+                <button @click="saveResultsAsExcel"
+                    class="w-full py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg text-sm transition flex items-center justify-center gap-2">
+                    <i class="fas fa-file-excel"></i> Save Results as Excel
+                </button>
+            </div>
+
+            <!-- ✅ SMTP Credentials Card -->
+            <div class="rounded-xl border border-gray-200 shadow-sm bg-white overflow-hidden mb-6">
+                <div class="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
+                    <div class="flex items-center gap-2">
+                        <i class="fas fa-lock text-blue-500"></i>
+                        <span class="font-semibold text-gray-700 text-lg">Email Account (SMTP)</span>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <span v-if="credentialsSaved" class="text-xs text-green-600 font-semibold bg-green-50 border border-green-200 px-2 py-1 rounded-full">
+                            <i class="fas fa-check-circle mr-1"></i> Saved
+                        </span>
+                        <button v-if="credentialsSaved && !editingCredentials" @click="editingCredentials = true"
+                            class="text-xs text-blue-600 hover:text-blue-800 font-semibold border border-blue-200 px-3 py-1 rounded-full transition">
+                            <i class="fas fa-edit mr-1"></i> Change
+                        </button>
+                    </div>
+                </div>
+                <div class="p-6">
+                    <!-- Saved credentials display -->
+                    <div v-if="credentialsSaved && !editingCredentials" class="bg-gray-50 rounded-lg p-4">
+                        <div class="flex items-center gap-3">
+                            <div class="w-10 h-10 rounded-full bg-blue-100 flex items-center justify-center">
+                                <i class="fas fa-envelope text-blue-500"></i>
+                            </div>
+                            <div>
+                                <p class="font-semibold text-gray-800">{{ credentials.user }}</p>
+                                <p class="text-xs text-gray-400">{{ credentials.host }} : {{ credentials.port }}</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Credentials form -->
+                    <div v-if="!credentialsSaved || editingCredentials" class="space-y-4">
+                        <div class="grid grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-xs font-semibold text-gray-600 mb-1">SMTP Host</label>
+                                <input v-model="credentials.host" type="text"
+                                    placeholder="smtp.gmail.com"
+                                    class="w-full border border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-blue-300 focus:outline-none" />
+                            </div>
+                            <div>
+                                <label class="block text-xs font-semibold text-gray-600 mb-1">Port</label>
+                                <input v-model.number="credentials.port" type="number"
+                                    placeholder="587"
+                                    class="w-full border border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-blue-300 focus:outline-none" />
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-gray-600 mb-1">Email Address</label>
+                            <input v-model="credentials.user" type="email"
+                                placeholder="you@gmail.com"
+                                class="w-full border border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-blue-300 focus:outline-none" />
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-gray-600 mb-1">Password / App Password</label>
+                            <div class="relative">
+                                <input v-model="credentials.pass" :type="showPassword ? 'text' : 'password'"
+                                    placeholder="••••••••••••"
+                                    class="w-full border border-gray-300 rounded-lg p-2 pr-10 text-sm focus:ring-2 focus:ring-blue-300 focus:outline-none" />
+                                <button @click="showPassword = !showPassword"
+                                    class="absolute right-3 top-2.5 text-gray-400 hover:text-gray-600 text-xs">
+                                    <i :class="showPassword ? 'fas fa-eye-slash' : 'fas fa-eye'"></i>
+                                </button>
+                            </div>
+                            <p class="text-[10px] text-gray-400 mt-1">For Gmail, use an App Password from your Google account security settings.</p>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <input type="checkbox" v-model="credentials.secure" id="secureCheck" class="rounded" />
+                            <label for="secureCheck" class="text-xs text-gray-600">Use SSL (port 465)</label>
+                        </div>
+                        <div class="flex gap-3">
+                            <button @click="saveCredentials"
+                                class="flex-1 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold rounded-lg text-sm transition">
+                                <i class="fas fa-save mr-2"></i> Save Credentials
+                            </button>
+                            <button v-if="editingCredentials" @click="editingCredentials = false"
+                                class="px-4 py-2 border border-gray-300 text-gray-600 hover:bg-gray-50 font-semibold rounded-lg text-sm transition">
+                                Cancel
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Recipients — Manual -->
+            <div class="mb-6">
+                <label class="block text-sm font-semibold mb-2 text-gray-700">Enter Email Addresses (one per line)</label>
+                <textarea v-model="manualEmailInput" rows="3"
+                    class="w-full border border-gray-300 rounded-lg p-3 focus:ring-2 focus:ring-blue-300 focus:outline-none resize-none"
+                    placeholder="e.g. john@example.com" :disabled="loading"></textarea>
+            </div>
+
+            <!-- Excel Upload -->
+            <div class="rounded-xl border border-gray-200 shadow-sm bg-white overflow-hidden mb-6">
+                <div class="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
+                    <span class="font-semibold text-gray-700 text-lg font-sans">Upload Excel File</span>
+                    <i class="fas fa-file-excel text-green-500 text-2xl"></i>
+                </div>
+                <div class="p-6">
+                    <div class="w-full px-10 py-10 border-2 border-dashed rounded-xl text-gray-400 text-center cursor-pointer transition-colors"
+                        :class="{ 'bg-blue-500 border-blue-500 text-white': isDragOver }"
+                        @dragover.prevent="isDragOver = true" @dragleave.prevent="isDragOver = false"
+                        @drop.prevent="handleFileDrop" @click="fileInput.click()"
+                        :style="{ minHeight: '100px' }">
+                        <h5 class="text-lg font-semibold">
+                            {{ isDragOver ? 'Drop it here!' : (fileName || 'Drag & Drop Excel file or click to upload') }}
+                        </h5>
+                       <p class="text-xs mt-1 opacity-60">Accepted columns: "Email 1", "Email 2", or "Email 3"</p>
+                    </div>
+                    <input type="file" ref="fileInput" accept=".xlsx, .xls" class="hidden" @change="handleFileSelect" :disabled="loading" />
+
+                    <div v-if="allRows.length > 0" class="mt-4">
+                        <div class="flex items-center gap-2 text-sm text-green-700 font-semibold bg-green-50 border border-green-200 rounded-lg px-4 py-2 mb-3">
+                            <i class="fas fa-check-circle"></i>
+                            {{ allRows.length }} email{{ allRows.length !== 1 ? 's' : '' }} detected in <span class="font-mono ml-1">{{ fileName }}</span>
+                        </div>
+
+                        <!-- Row range selector -->
+                        <div class="bg-gray-50 border border-gray-200 rounded-xl p-4 mb-3">
+                            <p class="text-xs font-bold text-gray-600 uppercase tracking-wide mb-3">Select Row Range to Send</p>
+                            <div class="flex items-center gap-4">
+                                <div class="flex-1">
+                                    <label class="block text-xs text-gray-500 mb-1">Start Row</label>
+                                    <input type="number" v-model.number="startRow" :min="1" :max="allRows.length"
+                                        class="w-full border border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-blue-300 focus:outline-none"
+                                        :disabled="loading" />
+                                </div>
+                                <div class="flex-1">
+                                    <label class="block text-xs text-gray-500 mb-1">End Row</label>
+                                    <input type="number" v-model.number="endRow" :min="1" :max="allRows.length"
+                                        class="w-full border border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-blue-300 focus:outline-none"
+                                        :disabled="loading" />
+                                </div>
+                                <div class="flex-1 bg-blue-50 border border-blue-200 rounded-lg p-2 text-center">
+                                    <p class="text-xs text-blue-500 font-semibold">Will Send</p>
+                                    <p class="text-lg font-bold text-blue-700">{{ selectedCount }}</p>
+                                    <p class="text-xs text-blue-400">emails</p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Preview list -->
+                        <div class="bg-white border border-gray-200 rounded-xl overflow-hidden">
+                            <div class="px-4 py-2 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
+                                <div class="flex items-center gap-4 text-xs font-bold text-gray-500 uppercase tracking-wide">
+                                    <span class="w-8 shrink-0">#</span>
+                                    <span class="w-48 shrink-0">Email</span>
+                                    <span>Place Name</span>
+                                </div>
+                                <span class="text-xs text-gray-400">{{ allRows.length }} total</span>
+                            </div>
+                            <div class="max-h-48 overflow-y-auto">
+                                <div v-for="(row, idx) in allRows" :key="idx"
+                                    class="flex items-center px-4 py-2 text-xs border-b border-gray-100 last:border-0"
+                                    :class="isInRange(idx) ? 'bg-blue-50 text-blue-800' : 'text-gray-400'">
+                                    <span class="w-8 font-mono text-gray-400 mr-3 shrink-0">{{ idx + 1 }}</span>
+                                    <span class="font-mono font-semibold w-48 shrink-0 truncate">{{ getEmail(row) }}</span>
+                                    <span class="truncate flex-1" :class="isInRange(idx) ? 'text-blue-600' : 'text-gray-400'">
+                                        {{ row['Place Name'] || '—' }}
+                                    </span>
+                                    <span v-if="isInRange(idx)" class="ml-2 text-blue-500 text-xs font-bold shrink-0">✓</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div v-if="fileName && allRows.length === 0" class="mt-3 flex items-center gap-2 text-sm text-red-600 font-semibold bg-red-50 border border-red-200 rounded-lg px-4 py-2">
+                        <i class="fas fa-exclamation-circle"></i>
+                        No valid emails found. Make sure a column is named "Email 1", "Email 2", or "Email 3".
+                    </div>
+                </div>
+            </div>
+
+            <!-- Attachment -->
+            <div class="rounded-xl border border-gray-200 shadow-sm bg-white overflow-hidden mb-6">
+                <div class="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
+                    <span class="font-semibold text-gray-700 text-lg">Attach File (Optional)</span>
+                    <i class="fas fa-paperclip text-blue-500 text-xl"></i>
+                </div>
+                <div class="p-6">
+                    <div class="flex items-center gap-4">
+                        <button @click="openAttachmentPicker()"
+                            class="bg-gray-100 hover:bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm font-semibold transition"
+                            :disabled="loading">
+                            <i class="fas fa-paperclip mr-2"></i> Select File
+                        </button>
+                        <span v-if="attachmentFile" class="text-xs text-green-600 font-mono truncate max-w-[200px]">
+                            {{ attachmentFile.name }}
+                        </span>
+                        <button v-if="attachmentFile" @click="attachmentFile = null; attachmentPath = null"
+                            class="text-red-500 hover:text-red-700">
+                            <i class="fas fa-times"></i>
+                        </button>
+                    </div>
+                    <p class="text-[10px] text-gray-400 mt-2 italic">Any file type supported.</p>
+                </div>
+            </div>
+
+            <!-- Subject -->
+            <div class="mb-4">
+                <label class="block text-sm font-semibold mb-2 text-gray-700">Subject</label>
+                <input v-model="emailSubject" type="text"
+                    class="w-full border border-gray-300 rounded-lg p-3 focus:ring-2 focus:ring-blue-300 focus:outline-none"
+                    placeholder="Your email subject..." :disabled="loading" />
+            </div>
+
+            <!-- Message Body -->
+            <div class="mb-6">
+                <label class="block text-sm font-semibold mb-2 text-gray-700">Message Body</label>
+                <textarea v-model="messageBody" rows="6"
+                    class="w-full border border-gray-300 rounded-lg p-3 focus:ring-2 focus:ring-blue-300 focus:outline-none font-mono text-sm"
+                    placeholder="Type your email message here... HTML is supported." :disabled="loading"></textarea>
+                <p class="text-[10px] text-gray-400 mt-1">HTML formatting is supported (e.g. &lt;b&gt;bold&lt;/b&gt;, &lt;br&gt;).</p>
+            </div>
+
+            <!-- Logs -->
+            <div v-if="logs.length" class="mb-6">
+                <h3 class="text-lg font-bold mb-3 text-gray-700">Transmission Logs</h3>
+                <div class="bg-gray-50 border rounded-lg p-3 max-h-40 overflow-y-auto font-mono">
+                    <div v-for="(log, idx) in logs" :key="idx"
+                        :class="log.success ? 'text-green-700' : 'text-red-700'"
+                        class="text-xs flex justify-between border-b border-gray-200 py-1 last:border-0">
+                        <span class="truncate mr-4">{{ log.email }}</span>
+                        <span class="font-bold uppercase shrink-0">{{ log.status }}</span>
+                    </div>
+                </div>
+            </div>
+
+            <button @click="startProcess"
+                class="w-full py-3 mt-4 bg-blue-600 text-white font-semibold rounded-lg shadow hover:bg-blue-700 transition duration-300 disabled:opacity-50"
+                :disabled="!canProceed || loading">
+                {{ loading ? "Sending..." : "Send Emails" }}
+            </button>
+        </div>
+    </div>
+</template>
+
+<script setup>
+import { ref, computed, onMounted } from "vue";
+import * as XLSX from "xlsx";
+
+/* STATE */
+const manualEmailInput = ref("");
+const emailSubject = ref("");
+const messageBody = ref("");
+const allRows = ref([]);
+const qrCode = ref(null);
+const loading = ref(false);
+const isSending = ref(false);
+const isDragOver = ref(false);
+const fileName = ref("");
+const processedCount = ref(0);
+const totalTargetCount = ref(0);
+const currentStatus = ref("Ready");
+const logs = ref([]);
+const fileInput = ref(null);
+const attachmentFile = ref(null);
+const attachmentPath = ref(null);
+const campaignResult = ref(null);
+const startRow = ref(1);
+const endRow = ref(1);
+const originalWorkbookData = ref(null);
+const showPassword = ref(false);
+const credentialsSaved = ref(false);
+const editingCredentials = ref(false);
+
+const credentials = ref({
+    host: 'smtp.gmail.com',
+    port: 587,
+    user: '',
+    pass: '',
+    secure: false,
+});
+
+/* COMPUTED */
+const selectedCount = computed(() => {
+    const s = Math.max(1, startRow.value);
+    const e = Math.min(allRows.value.length, endRow.value);
+    return Math.max(0, e - s + 1);
+});
+
+const canProceed = computed(() => {
+    const hasEmails = manualEmailInput.value.trim().length > 5 || selectedCount.value > 0;
+    const hasSubject = emailSubject.value.trim().length > 0;
+    const hasMessage = messageBody.value.trim().length > 0;
+    const hasCreds = credentialsSaved.value;
+    return hasEmails && hasSubject && hasMessage && hasCreds && !editingCredentials.value;
+});
+
+function isInRange(idx) {
+    return idx >= startRow.value - 1 && idx <= endRow.value - 1;
+}
+// ✅ Finds email from any of the 3 possible column names
+function getEmail(row) {
+    // Normalize: trim and lowercase all keys for comparison
+    for (const key of Object.keys(row)) {
+        const normalized = key.trim().toLowerCase().replace(/\s+/g, '');
+        if (['email1', 'email2', 'email3'].includes(normalized)) {
+            const val = String(row[key] || '').trim();
+            if (val.includes('@')) return val;
+        }
+    }
+    return '';
+}
+/* CREDENTIALS — load on mount, save via IPC */
+onMounted(async () => {
+    if (!window.electronAPI) return;
+
+    // Load saved credentials
+    const saved = await window.electronAPI.loadCredentials();
+    if (saved) {
+        credentials.value = { ...credentials.value, ...saved };
+        credentialsSaved.value = true;
+    }
+
+    // IPC listeners
+    window.electronAPI.onEmailProgress((event, data) => {
+        processedCount.value = data.count;
+        currentStatus.value = `Sending: ${data.count} / ${totalTargetCount.value}`;
+        logs.value.unshift({
+            email: data.email,
+            status: data.status,
+            success: data.success
+        });
+    });
+
+    window.electronAPI.onEmailFinished(() => {
+        const sent = logs.value.filter(l => l.success).length;
+        const failed = logs.value.filter(l => !l.success).length;
+        campaignResult.value = { total: logs.value.length, sent, failed };
+        loading.value = false;
+        isSending.value = false;
+        currentStatus.value = "Finished";
+        emailSubject.value = "";
+        messageBody.value = "";
+        attachmentFile.value = null;
+        attachmentPath.value = null;
+        manualEmailInput.value = "";
+        if (fileInput.value) fileInput.value.value = '';
+    });
+
+    window.electronAPI.onEmailError((event, data) => {
+        loading.value = false;
+        isSending.value = false;
+        alert("Error: " + data.message);
+    });
+});
+
+async function saveCredentials() {
+    if (!credentials.value.host || !credentials.value.user || !credentials.value.pass) {
+        alert("Please fill in all credential fields.");
+        return;
+    }
+   await window.electronAPI.saveCredentials(JSON.parse(JSON.stringify(credentials.value)));
+    credentialsSaved.value = true;
+    editingCredentials.value = false;
+}
+
+/* EXCEL */
+function handleFileSelect(e) {
+    const file = e.target.files[0];
+    if (file) readExcel(file);
+}
+function handleFileDrop(e) {
+    isDragOver.value = false;
+    const file = e.dataTransfer.files[0];
+    if (file) readExcel(file);
+}
+function readExcel(file) {
+    fileName.value = file.name;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+        const data = new Uint8Array(e.target.result);
+        const workbook = XLSX.read(data, { type: "array" });
+        const sheet = workbook.Sheets[workbook.SheetNames[0]];
+        const rows = XLSX.utils.sheet_to_json(sheet);
+     originalWorkbookData.value = rows;
+allRows.value = rows.filter(r => getEmail(r) !== '');
+        startRow.value = 1;
+        endRow.value = allRows.value.length;
+    };
+    reader.readAsArrayBuffer(file);
+}
+
+/* ATTACHMENT */
+async function openAttachmentPicker() {
+    const filePath = await window.electronAPI.openAnyFileDialog();
+    if (!filePath) return;
+    attachmentPath.value = filePath;
+    attachmentFile.value = { name: filePath.split(/[\\/]/).pop() };
+}
+
+/* SAVE RESULTS */
+function saveResultsAsExcel() {
+    if (!originalWorkbookData.value || !campaignResult.value) return;
+    const resultMap = {};
+    logs.value.forEach(log => { resultMap[log.email] = log.success; });
+  const enriched = originalWorkbookData.value.map(row => {
+    const email = getEmail(row);
+    const sentStatus = email in resultMap ? (resultMap[email] ? 'TRUE' : 'FALSE') : '';
+    return { ...row, Sent: sentStatus };
+});
+    const ws = XLSX.utils.json_to_sheet(enriched);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Results');
+    const now = new Date();
+    const ts = `${now.getFullYear()}${String(now.getMonth()+1).padStart(2,'0')}${String(now.getDate()).padStart(2,'0')}_${String(now.getHours()).padStart(2,'0')}${String(now.getMinutes()).padStart(2,'0')}`;
+    XLSX.writeFile(wb, `email_results_${ts}.xlsx`);
+}
+
+/* START */
+async function startProcess() {
+    loading.value = true;
+    isSending.value = true;
+    campaignResult.value = null;
+    currentStatus.value = "Connecting to SMTP...";
+    logs.value = [];
+    processedCount.value = 0;
+
+    const selectedRows = allRows.value.slice(startRow.value - 1, endRow.value);
+    const excelEmails = selectedRows
+    .map(r => getEmail(r))
+    .filter(e => e !== '');
+
+    const manualEmails = manualEmailInput.value
+        .split("\n").map(e => e.trim()).filter(e => e.includes('@'));
+
+    const finalEmails = [...new Set([...manualEmails, ...excelEmails])];
+
+    if (finalEmails.length === 0) {
+        loading.value = false;
+        isSending.value = false;
+        alert("Please provide at least one valid email address.");
+        return;
+    }
+
+    totalTargetCount.value = finalEmails.length;
+
+window.electronAPI.startEmailCampaign({
+    emails: [...finalEmails],
+    subject: emailSubject.value,
+    body: messageBody.value,
+    attachmentPath: attachmentPath.value || null,
+    credentials: JSON.parse(JSON.stringify(credentials.value)), // strip Vue proxy
+});
+}
+</script>
+
+<style scoped>
+.back-icon {
+    border-radius: 50%;
+    background-color: #3b82f6;
+    padding: 8px;
+    transition: background-color 0.3s ease;
+    z-index: 100;
+}
+.back-icon:hover { cursor: pointer; background-color: #1d4ed8; }
+.loader {
+    border: 6px solid #f3f3f3;
+    border-top: 6px solid #3b82f6;
+    border-radius: 50%;
+    width: 50px;
+    height: 50px;
+    animation: spin 1s linear infinite;
+}
+@keyframes spin { 100% { transform: rotate(360deg); } }
+#main-box { max-width: 38rem !important; min-width: 38rem !important; }
+</style>
