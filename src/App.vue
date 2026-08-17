@@ -23,18 +23,17 @@
     <div class="app">
         <!-- Help Button -->
         <div class="help-container w-full flex justify-end">
-            <button class="help-btn" @click="showHelp = true">
-                <i class="fas fa-question-circle"></i> Help
-            </button>
+            <button class="help-btn" @click="showHelp = true">Help</button>
         </div>
 
-        <h1 class=" text-4xl mb-5"> Business Finder App</h1>
+        <h1 v-if="showAppTitle" class="app-title text-4xl mb-5">Business Finder App</h1>
         <router-view></router-view>
     </div>
 </template>
 
 <script setup>
-import { ref } from "vue";
+import { computed, ref } from "vue";
+import { useRoute } from "vue-router";
 import {
     auth,
     db,
@@ -43,9 +42,11 @@ import {
     serverTimestamp,
 } from "./firebase"; // ✅ adjust path if your file is in `src/firebase.js`
 
+const route = useRoute();
 const showHelp = ref(false);
 const helpMessage = ref("");
 const helpStatus = ref("");
+const showAppTitle = computed(() => route.path !== "/home");
 
 // Handle help submission
 async function submitHelp() {

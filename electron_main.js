@@ -25,6 +25,7 @@ const scrapeManyCitiesData = require("./scrapers/scrapeManyCitiesData");
 const mapsLang = require("./scrapers/mapsLang");
 const removeDuplicateUrls = require("./helpers/removeDuplicateUrls");
 const log = require("electron-log");
+const createFacebookService = require("./scrapers/facebook");
 
 log.initialize({ preload: true });
 
@@ -136,6 +137,11 @@ function getPackagedChromePath() {
     return null;
 }
 const chromePath = getChromePath();
+const facebookService = createFacebookService({
+  userDataPath: app.getPath("userData"),
+  chromePath: getPackagedChromePath() || chromePath,
+  log,
+});
 
 // -------- Browser Launcher (Unified) -------- //
 
@@ -215,6 +221,10 @@ app.whenReady().then(createWindow);
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
+});
+
+app.on("before-quit", () => {
+  facebookService.close().catch((err) => log.warn("Facebook browser close failed:", err.message));
 });
 
 ipcMain.on("start-scraping", async (event, params) => {
@@ -1040,6 +1050,169 @@ ipcMain.handle('open-log-folder', () => {
 });
 
 // ── Write a manual test log entry to verify logging works ───────────────────
+ipcMain.handle("open-external", async (_event, url) => {
+  if (!url) return false;
+  await shell.openExternal(url);
+  return true;
+});
+
+ipcMain.handle("facebook-check-session", async (_event, args = {}) => {
+  try {
+    return await facebookService.checkSession(args);
+  } catch (err) {
+    log.error("Facebook check-session IPC error:", err.message);
+    return { status: "login_error", loggedIn: false, error: err.message };
+  }
+});
+
+ipcMain.handle("facebook-login", async (event, args = {}) => {
+  log.info("Facebook login started");
+  const sendStatus = (payload) => event.sender.send("facebook-login-status", payload);
+  return await facebookService.login({
+    email: String(args?.email || ""),
+    password: String(args?.password || ""),
+    onStatus: sendStatus,
+  });
+});
+
+ipcMain.handle("facebook-open", async (_event, url) => {
+  try {
+    const currentUrl = await facebookService.openFacebook(url);
+    return { success: true, url: currentUrl };
+  } catch (err) {
+    log.error("Facebook open failed:", err.message);
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle("facebook-logout", async () => {
+  return await facebookService.logout();
+});
+
+ipcMain.handle("facebook-load-profiles", async () => {
+  return facebookService.readProfiles();
+});
+
+ipcMain.handle("facebook-save-profiles", async (_event, profiles) => {
+  return facebookService.replaceProfiles(Array.isArray(profiles) ? profiles : []);
+});
+
+ipcMain.handle("facebook-remove-profiles", async (_event, ids) => {
+  return facebookService.removeProfiles(Array.isArray(ids) ? ids : []);
+});
+
+ipcMain.handle("facebook-open-profile-import-dialog", async () => {
+  const result = await dialog.showOpenDialog({
+    title: "Import Facebook Profiles",
+    filters: [
+      { name: "Profile files", extensions: ["csv", "xlsx", "xls", "json"] },
+      { name: "All files", extensions: ["*"] },
+    ],
+    properties: ["openFile", "multiSelections"],
+  });
+
+  if (result.canceled) return [];
+  return result.filePaths;
+});
+
+ipcMain.handle("facebook-open-media-dialog", async () => {
+  const result = await dialog.showOpenDialog({
+    title: "Attach Facebook Media",
+    filters: [
+      { name: "Images & Videos", extensions: ["jpg", "jpeg", "png", "gif", "webp", "mp4", "mov", "m4v", "webm"] },
+      { name: "All files", extensions: ["*"] },
+    ],
+    properties: ["openFile", "multiSelections"],
+  });
+
+  if (result.canceled) return [];
+  return result.filePaths;
+});
+
+ipcMain.handle("facebook-import-profiles", async (_event, filePaths) => {
+  try {
+    return facebookService.importProfiles(filePaths);
+  } catch (err) {
+    log.error("Facebook import failed:", err.message);
+    return {
+      totalRows: 0,
+      imported: 0,
+      duplicates: 0,
+      invalid: 0,
+      profiles: [],
+      error: err.message,
+    };
+  }
+});
+
+ipcMain.handle("facebook-export-profiles", async (_event, { profiles, format } = {}) => {
+  try {
+    const safeFormat = ["csv", "xlsx", "json"].includes(format) ? format : "csv";
+    const defaultPath = path.join(app.getPath("documents"), `facebook-profiles.${safeFormat}`);
+    const result = await dialog.showSaveDialog({
+      title: "Export Facebook Profiles",
+      defaultPath,
+      filters: [
+        { name: "CSV", extensions: ["csv"] },
+        { name: "Excel", extensions: ["xlsx"] },
+        { name: "JSON", extensions: ["json"] },
+      ],
+    });
+
+    if (result.canceled || !result.filePath) return { success: false, canceled: true };
+
+    facebookService.exportProfiles(result.filePath, Array.isArray(profiles) ? profiles : [], safeFormat);
+    log.info("Facebook profiles exported:", { format: safeFormat, count: profiles?.length || 0 });
+    return { success: true, filePath: result.filePath };
+  } catch (err) {
+    log.error("Facebook export failed:", err.message);
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.on("facebook-start-collection", async (event, args = {}) => {
+  try {
+    const result = await facebookService.startCollection(args, (progress) => {
+      event.sender.send("facebook-collection-progress", progress);
+    });
+    event.sender.send("facebook-collection-result", result);
+  } catch (err) {
+    log.error("Facebook start-collection IPC error:", err.message);
+    event.sender.send("facebook-collection-result", {
+      success: false,
+      error: err.message,
+      profiles: [],
+    });
+  }
+});
+
+ipcMain.handle("facebook-stop-collection", async () => {
+  return facebookService.stopCollection();
+});
+
+async function runFacebookMessaging(event, args = {}) {
+  try {
+    const result = await facebookService.startMessaging(args, (progress) => {
+      event.sender.send("facebook-message-progress", progress);
+    });
+    event.sender.send("facebook-message-result", result);
+  } catch (err) {
+    log.error("Facebook send-messages IPC error:", err.message);
+    event.sender.send("facebook-message-result", {
+      success: false,
+      error: err.message,
+      profiles: Array.isArray(args.profiles) ? args.profiles : [],
+    });
+  }
+}
+
+ipcMain.on("facebook-send-messages", runFacebookMessaging);
+ipcMain.on("facebook-send-message", runFacebookMessaging);
+
+ipcMain.handle("facebook-stop-messaging", async () => {
+  return facebookService.stopMessaging();
+});
+
 ipcMain.handle('test-log', () => {
     log.info('=== Manual log test triggered from renderer ===');
     log.info('userData path:', app.getPath('userData'));

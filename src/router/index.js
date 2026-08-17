@@ -18,12 +18,14 @@ import SendEmails from "../views/SendEmails.vue";
 import SendEmailsTest from "../views/SendEmailsTest.vue";
 import WsSendTest from "../views/WsSendTest.vue";
 import LogerViewer from "../views/LogViewer.vue";
+import FacebookGroups from "../views/FacebookGroups.vue";
 
 const routes = [
   { path: "/home", name: "Home", component: Home },
   { path: "/find-locations", name: "FindLocations", component: FindLocations, meta: { requiresAuth: true } },
   { path: "/scrape-websites", name: "ScrapeWebsites", component: ScrapeWebsites, meta: { requiresAuth: true } },
   { path: "/scrape-reviews", name: "ScrapeReviews", component: ScrapeReviews , meta: { requiresAuth: true }},
+  { path: "/facebook-groups", name: "FacebookGroups", component: FacebookGroups, meta: { requiresAuth: true } },
   { path: "/results", name: "Results", component: ResultsView },
   { path: "/results2", name: "Results2", component: ResultsView },
   { path: "/websites-results-view", name: "WebsitesResults", component: WebsitesResultsView },

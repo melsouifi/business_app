@@ -1,5 +1,9 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
+function replaceListener(channel, callback) {
+    ipcRenderer.removeAllListeners(channel);
+    ipcRenderer.on(channel, (_event, data) => callback(data));
+}
 
 contextBridge.exposeInMainWorld("electronAPI", {
   startScraping: (params) => ipcRenderer.send("start-scraping", params),
@@ -71,5 +75,27 @@ getLogPath: () => ipcRenderer.invoke('get-log-path'),
 readLog: () => ipcRenderer.invoke('read-log'),
 openLogFolder: () => ipcRenderer.invoke('open-log-folder'),
 testLog: () => ipcRenderer.invoke('test-log'),
+
+facebookCheckSession: (args) => ipcRenderer.invoke('facebook-check-session', args),
+facebookLogin: (args) => ipcRenderer.invoke('facebook-login', args),
+facebookOpen: (url) => ipcRenderer.invoke('facebook-open', url),
+facebookLogout: () => ipcRenderer.invoke('facebook-logout'),
+facebookLoadProfiles: () => ipcRenderer.invoke('facebook-load-profiles'),
+facebookSaveProfiles: (profiles) => ipcRenderer.invoke('facebook-save-profiles', profiles),
+facebookRemoveProfiles: (ids) => ipcRenderer.invoke('facebook-remove-profiles', ids),
+facebookOpenProfileImportDialog: () => ipcRenderer.invoke('facebook-open-profile-import-dialog'),
+facebookOpenMediaDialog: () => ipcRenderer.invoke('facebook-open-media-dialog'),
+facebookImportProfiles: (filePaths) => ipcRenderer.invoke('facebook-import-profiles', filePaths),
+facebookExportProfiles: (args) => ipcRenderer.invoke('facebook-export-profiles', args),
+facebookStartCollection: (args) => ipcRenderer.send('facebook-start-collection', args),
+facebookStopCollection: () => ipcRenderer.invoke('facebook-stop-collection'),
+facebookSendMessages: (args) => ipcRenderer.send('facebook-send-messages', args),
+facebookStopMessaging: () => ipcRenderer.invoke('facebook-stop-messaging'),
+onFacebookLoginStatus: (cb) => replaceListener('facebook-login-status', cb),
+onFacebookCollectionProgress: (cb) => replaceListener('facebook-collection-progress', cb),
+onFacebookCollectionResult: (cb) => replaceListener('facebook-collection-result', cb),
+onFacebookMessageProgress: (cb) => replaceListener('facebook-message-progress', cb),
+onFacebookMessageResult: (cb) => replaceListener('facebook-message-result', cb),
+openExternal: (url) => ipcRenderer.invoke('open-external', url),
 });
 

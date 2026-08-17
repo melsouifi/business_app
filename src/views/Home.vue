@@ -1,26 +1,20 @@
 <template>
     <div class="home-page">
-
-        <!-- Header -->
         <header class="header-section">
             <h1 class="title">
-                🧭 Welcome to <span class="brand">VeilMiner</span>
+                Welcome to <span class="brand">VeilMiner</span>
             </h1>
             <p class="subtitle">
-                Extract business insights from Google Maps, websites, and reviews — all in one place.
+                Extract business insights from Google Maps, websites, and reviews - all in one place.
             </p>
         </header>
 
-        <!-- Access Banner -->
         <transition name="fade">
             <div v-if="accessMessage" :class="['access-banner', accessType === 'pro' ? 'pro-banner' : 'trial-banner']">
                 {{ accessMessage }}
             </div>
         </transition>
 
-
-
-        <!-- Action Buttons -->
         <div class="actions-container">
             <router-link to="/find-locations" class="action-link">
                 <button class="action-btn">
@@ -39,27 +33,34 @@
                     <i class="fas fa-star"></i> <span>Scrape Reviews</span>
                 </button>
             </router-link>
-                        <router-link to="/send-emails" class="action-link">
+
+            <router-link to="/facebook-groups" class="action-link">
                 <button class="action-btn">
-                    <i class="fas fa-star"></i> <span>Send Emails</span>
+                    <i class="fas fa-users"></i> <span>Scrape FB Groups & Send Messages</span>
+                </button>
+            </router-link>
+
+            <router-link to="/send-emails" class="action-link">
+                <button class="action-btn">
+                    <i class="fas fa-envelope"></i> <span>Send Emails</span>
                 </button>
             </router-link>
 
             <router-link to="/send-ws" class="action-link">
                 <button class="action-btn">
-                    <i class="fas fa-star"></i> <span>Send Whatsaap</span>
+                    <i class="fas fa-comment-dots"></i> <span>Send WhatsApp</span>
                 </button>
             </router-link>
-                    <router-link to="/logs" class="action-link">
+
+            <router-link to="/logs" class="action-link">
                 <button class="action-btn">
-                    <i class="fas fa-star"></i> <span>Logs</span>
+                    <i class="fas fa-list"></i> <span>Logs</span>
                 </button>
             </router-link>
         </div>
 
-        <!-- Illustration -->
         <div class="image-container">
-            <img src="../assets/images/VeilMiner.jpg" alt="VeilMiner Illustration" class="main-image" />
+            <img src="../assets/images/veilminer.jpg" alt="VeilMiner Illustration" class="main-image" />
         </div>
     </div>
 </template>
@@ -74,8 +75,6 @@ const router = useRouter();
 const accessMessage = ref("");
 const accessType = ref("trial");
 
-
-
 onMounted(() => {
     checkAccess();
 });
@@ -84,18 +83,18 @@ async function checkAccess() {
     const user = auth.currentUser;
     if (!user) return router.push("/login");
 
-    const ref = doc(db, "users", user.uid);
-    const snap = await getDoc(ref);
+    const userRef = doc(db, "users", user.uid);
+    const snap = await getDoc(userRef);
 
     if (!snap.exists()) {
         const trialExpiresAt = new Date();
         trialExpiresAt.setDate(trialExpiresAt.getDate() + 2);
-        await updateDoc(ref, {
+        await updateDoc(userRef, {
             createdAt: serverTimestamp(),
             trialExpiresAt: trialExpiresAt.toISOString(),
             paid: false,
         }).catch(() => { });
-        accessMessage.value = `🧪 Trial Active — Expires in 3 days`;
+        accessMessage.value = "Trial Active - Expires in 3 days";
         return;
     }
 
@@ -104,7 +103,7 @@ async function checkAccess() {
 
     if (data.paid) {
         accessType.value = "pro";
-        accessMessage.value = "✅ Full Access — Thank you for upgrading!";
+        accessMessage.value = "Full Access - Thank you for upgrading!";
         return;
     }
 
@@ -113,7 +112,7 @@ async function checkAccess() {
     if (!trialExpiresAt) {
         trialExpiresAt = new Date();
         trialExpiresAt.setDate(trialExpiresAt.getDate() + 3);
-        await updateDoc(ref, { trialExpiresAt: trialExpiresAt.toISOString() });
+        await updateDoc(userRef, { trialExpiresAt: trialExpiresAt.toISOString() });
     }
 
     const diffMs = trialExpiresAt - now;
@@ -124,15 +123,11 @@ async function checkAccess() {
         return;
     }
 
-    accessMessage.value = `🧪 Trial Mode — ${diffDays} day${diffDays > 1 ? "s" : ""
-        } remaining`;
+    accessMessage.value = `Trial Mode - ${diffDays} day${diffDays > 1 ? "s" : ""} remaining`;
 }
-
-
 </script>
 
 <style scoped>
-/* 🌈 Layout */
 .home-page {
     min-height: 100vh;
     font-family: "Inter", "Segoe UI", sans-serif;
@@ -143,7 +138,6 @@ async function checkAccess() {
     padding: 20px 20px 100px;
 }
 
-/* 🧭 Header */
 .header-section {
     margin-top: 10px;
     max-width: 700px;
@@ -166,7 +160,6 @@ async function checkAccess() {
     font-size: 1.1rem;
 }
 
-/* 🔔 Access Banner */
 .access-banner {
     margin-top: 30px;
     padding: 12px 18px;
@@ -189,8 +182,6 @@ async function checkAccess() {
     border: 1px solid #ffef9f;
 }
 
-
-/* 🎛️ Action Buttons */
 .actions-container {
     margin-top: 50px;
     display: flex;
@@ -232,7 +223,6 @@ async function checkAccess() {
     font-size: 1.2rem;
 }
 
-/* 🖼️ Image Section */
 .image-container {
     margin-top: 60px;
     display: flex;
@@ -250,8 +240,6 @@ async function checkAccess() {
     transform: scale(1.02);
 }
 
-
-/* ✨ Animations */
 .fade-enter-active,
 .fade-leave-active {
     transition: opacity 0.4s;
@@ -262,7 +250,6 @@ async function checkAccess() {
     opacity: 0;
 }
 
-/* 📱 Responsive */
 @media (max-width: 768px) {
     .main-image {
         width: 80%;
