@@ -1,0 +1,16 @@
+{
+  "pdfPath": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\output\\pdf\\veilminer-feature-guide.pdf",
+  "htmlPath": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-media-guide\\veilminer-feature-guide.html",
+  "pdfBytes": 6950472,
+  "expectedPages": 30,
+  "featureCount": 5,
+  "screenshotCount": 29,
+  "qa": {
+    "htmlCover": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-media-guide\\qa\\html-preview-cover.png",
+    "htmlMiddle": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-media-guide\\qa\\html-preview-page-18.png",
+    "htmlEnd": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-media-guide\\qa\\html-preview-page-end.png",
+    "pdfCover": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-media-guide\\qa\\pdf-preview-cover.png",
+    "pdfMiddle": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-media-guide\\qa\\pdf-preview-middle.png",
+    "pdfEnd": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-media-guide\\qa\\pdf-preview-end.png"
+  }
+}

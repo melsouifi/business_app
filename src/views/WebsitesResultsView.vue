@@ -140,7 +140,7 @@ function isUrl(value) {
 // EMAIL DETECTOR
 // ---------------------
 function isEmailKey(key) {
-    return ["email1", "email2", "email3"].includes(key.toLowerCase());
+    return ["email1", "email2", "email3"].includes(String(key || "").toLowerCase().replace(/\s+/g, ""));
 }
 
 // ---------------------
@@ -187,15 +187,15 @@ onMounted(() => {
 
     // Clean invalid emails
     flatResults.value.forEach((row) => {
-        ["email1", "email2", "email3"].forEach((k) => {
+        ["email 1", "email 2", "email 3", "email1", "email2", "email3"].forEach((k) => {
             if (row[k] && !isValidEmail(row[k])) row[k] = "";
         });
     });
 
     // Sort rows with emails first
     flatResults.value.sort((a, b) => {
-        const aHasEmail = ["email1", "email2", "email3"].some((k) => a[k]?.trim());
-        const bHasEmail = ["email1", "email2", "email3"].some((k) => b[k]?.trim());
+        const aHasEmail = ["email 1", "email 2", "email 3", "email1", "email2", "email3"].some((k) => a[k]?.trim());
+        const bHasEmail = ["email 1", "email 2", "email 3", "email1", "email2", "email3"].some((k) => b[k]?.trim());
         return bHasEmail - aHasEmail;
     });
 
@@ -252,7 +252,7 @@ const filteredResults = computed(() => {
         // 🔥 NEW FILTER: EMAILS ONLY
         case "emailsOnly":
             return data.filter((r) =>
-                ["email1", "email2", "email3"].some((k) => r[k] && r[k].trim())
+                ["email 1", "email 2", "email 3", "email1", "email2", "email3"].some((k) => r[k] && r[k].trim())
             );
     }
 

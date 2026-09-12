@@ -354,6 +354,24 @@ function getEmail(row) {
     }
     return '';
 }
+
+function resetInputState() {
+    manualEmailInput.value = "";
+    emailSubject.value = "";
+    messageBody.value = "";
+    allRows.value = [];
+    fileName.value = "";
+    logs.value = [];
+    attachmentFile.value = null;
+    attachmentPath.value = null;
+    campaignResult.value = null;
+    originalWorkbookData.value = null;
+    processedCount.value = 0;
+    totalTargetCount.value = 0;
+    startRow.value = 1;
+    endRow.value = 1;
+    if (fileInput.value) fileInput.value.value = '';
+}
 /* CREDENTIALS — load on mount, save via IPC */
 onMounted(async () => {
     if (!window.electronAPI) return;
@@ -379,16 +397,11 @@ onMounted(async () => {
     window.electronAPI.onEmailFinished(() => {
         const sent = logs.value.filter(l => l.success).length;
         const failed = logs.value.filter(l => !l.success).length;
-        campaignResult.value = { total: logs.value.length, sent, failed };
+        const summary = `Finished. Sent ${sent}, failed ${failed}.`;
         loading.value = false;
         isSending.value = false;
-        currentStatus.value = "Finished";
-        emailSubject.value = "";
-        messageBody.value = "";
-        attachmentFile.value = null;
-        attachmentPath.value = null;
-        manualEmailInput.value = "";
-        if (fileInput.value) fileInput.value.value = '';
+        resetInputState();
+        currentStatus.value = summary;
     });
 
     window.electronAPI.onEmailError((event, data) => {

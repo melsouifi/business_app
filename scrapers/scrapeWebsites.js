@@ -1,5 +1,6 @@
 const puppeteer = require("puppeteer-core");
 const delay = require("../helpers/delay");
+const { withQuietChromiumArgs } = require("../helpers/chromiumFlags");
 const fs = require('fs');
 const path = require('path');
 
@@ -33,6 +34,12 @@ function getChromePath() {
 
 const chromePath = getChromePath();
 
+function normalizeWebsiteUrl(value) {
+  const url = String(value || "").trim();
+  if (!url) return "";
+  return /^https?:\/\//i.test(url) ? url : `https://${url}`;
+}
+
 // -------- Browser Launcher (Unified) -------- //
 
 async function launchBrowser({ headless }) {
@@ -41,7 +48,7 @@ async function launchBrowser({ headless }) {
     return await puppeteer.launch({
       executablePath: chromePath,
       headless,
-      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+      args: withQuietChromiumArgs(["--no-sandbox", "--disable-setuid-sandbox"]),
     });
   }
 
@@ -49,7 +56,7 @@ async function launchBrowser({ headless }) {
 
   return await puppeteer.launch({
     headless,
-    args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    args: withQuietChromiumArgs(["--no-sandbox", "--disable-setuid-sandbox"]),
   });
 }
 
@@ -78,13 +85,17 @@ module.exports = getAllEmailsAndSocialLinks = async (rows) => {
     try {
       const emails = await getEmails(website, page);
       const socialLinks = await getSocialLinks(website, page);
+      data[currentIndex].Website = normalizeWebsiteUrl(website);
 
-      // Ensure unique emails across email1, email2, email3
+      // Ensure unique emails across email 1, email 2, email 3
       const uniqueEmails = [...new Set(emails)];
-      
-      data[currentIndex].email1 = uniqueEmails[0] || "";
-      data[currentIndex].email2 = uniqueEmails[1] || "";
-      data[currentIndex].email3 = uniqueEmails[2] || "";
+
+      delete data[currentIndex].email1;
+      delete data[currentIndex].email2;
+      delete data[currentIndex].email3;
+      data[currentIndex]["email 1"] = uniqueEmails[0] || "";
+      data[currentIndex]["email 2"] = uniqueEmails[1] || "";
+      data[currentIndex]["email 3"] = uniqueEmails[2] || "";
 
       // Flatten socials
       data[currentIndex].Facebook = socialLinks.Facebook?.[0] || "";
@@ -117,12 +128,12 @@ module.exports = getAllEmailsAndSocialLinks = async (rows) => {
 // --- Helper functions ---
 const getEmails = async (url, page) => {
   try {
-    await page.goto(url, { timeout: 20000, waitUntil: "domcontentloaded" });
+    await page.goto(normalizeWebsiteUrl(url), { timeout: 20000, waitUntil: "domcontentloaded" });
     await delay(1);
 
     const textContent = await page.evaluate(() => document.body.innerText);
     const htmlContent = await page.content();
-    const hrefs = await page.$$eval("a", anchors => anchors.map(a => a.getAttribute("href") || ""));
+    const hrefs = await page.$$eval("a", anchors => anchors.map(a => a.href || a.getAttribute("href") || ""));
     const combinedContent = textContent + "\n" + htmlContent + "\n" + hrefs.join("\n");
 
     // 1. Broad regex to find potential matches
@@ -130,8 +141,8 @@ const getEmails = async (url, page) => {
     let foundEmails = combinedContent.match(regex) || [];
 
     // 2. Define exclusions
-    const invalidExtensions = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.png', '.jif'];
-    const junkKeywords = ['sentry', 'example', 'noreply'];
+    const invalidExtensions = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.ico', '.css', '.js', '.json', '.xml', '.jif'];
+    const junkKeywords = ['sentry', 'example', 'noreply', 'no-reply', 'donotreply'];
 
     // 3. Filter the results
     let emails = foundEmails
@@ -156,7 +167,7 @@ const getEmails = async (url, page) => {
 };
 const getSocialLinks = async (url, page) => {
   try {
-    const links = await page.$$eval("a", anchors => anchors.map(a => a.href));
+    const links = await page.$$eval("a", anchors => anchors.map(a => a.href || ""));
 
     const socialMediaDomains = {
       Facebook: /facebook\.com/i,
@@ -167,8 +178,16 @@ const getSocialLinks = async (url, page) => {
     };
 
     const socialLinks = {};
+    const badSocialPath = /(share|sharer|intent|dialog|plugins|privacy|policy|terms|login|signup)/i;
     for (const [key, regex] of Object.entries(socialMediaDomains)) {
-      const matchedLinks = links.filter(link => regex.test(link));
+      const matchedLinks = links.filter(link => {
+        if (!regex.test(link)) return false;
+        try {
+          return !badSocialPath.test(new URL(link).pathname);
+        } catch (_) {
+          return false;
+        }
+      });
       if (matchedLinks.length) socialLinks[key] = [...new Set(matchedLinks)];
     }
 

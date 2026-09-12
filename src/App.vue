@@ -1,7 +1,7 @@
 <template>
     <!-- Help Modal -->
     <transition name="fade">
-        <div v-if="showHelp" class="modal-overlay" @click.self="showHelp = false">
+        <div v-if="showHelp" class="modal-overlay" @click.self="closeHelp">
             <div class="modal-box">
                 <h3>Need Help?</h3>
                 <p class="modal-desc">
@@ -12,7 +12,7 @@
 
                 <div class="modal-actions">
                     <button class="submit-btn" @click="submitHelp">Submit</button>
-                    <button class="cancel-btn" @click="showHelp = false">Cancel</button>
+                    <button class="cancel-btn" @click="closeHelp">Cancel</button>
                 </div>
 
                 <p v-if="helpStatus" class="modal-status">{{ helpStatus }}</p>
@@ -20,10 +20,10 @@
         </div>
     </transition>
 
-    <div class="app">
+    <div :class="['app', { 'app-full-workspace': isFullWorkspaceRoute }]">
         <!-- Help Button -->
-        <div class="help-container w-full flex justify-end">
-            <button class="help-btn" @click="showHelp = true">Help</button>
+        <div v-if="showHelpButton" class="help-container w-full flex justify-end">
+            <button class="help-btn" @click="openHelp">Help</button>
         </div>
 
         <h1 v-if="showAppTitle" class="app-title text-4xl mb-5">Business Finder App</h1>
@@ -46,7 +46,21 @@ const route = useRoute();
 const showHelp = ref(false);
 const helpMessage = ref("");
 const helpStatus = ref("");
-const showAppTitle = computed(() => route.path !== "/home");
+const isFullWorkspaceRoute = computed(() => route.path === "/whatsapp-crm");
+const showHelpButton = computed(() => !isFullWorkspaceRoute.value);
+const showAppTitle = computed(() => route.path !== "/home" && !isFullWorkspaceRoute.value);
+
+function openHelp() {
+    helpMessage.value = "";
+    helpStatus.value = "";
+    showHelp.value = true;
+}
+
+function closeHelp() {
+    showHelp.value = false;
+    helpMessage.value = "";
+    helpStatus.value = "";
+}
 
 // Handle help submission
 async function submitHelp() {
@@ -73,8 +87,7 @@ async function submitHelp() {
         helpMessage.value = "";
 
         setTimeout(() => {
-            showHelp.value = false;
-            helpStatus.value = "";
+            closeHelp();
         }, 2000);
     } catch (err) {
         console.error("Error saving message:", err);
@@ -88,6 +101,12 @@ async function submitHelp() {
     font-family: Arial, sans-serif;
     padding: 20px;
     background: linear-gradient(135deg, #e6f3ff 0%, #f8fff8 100%);
+    min-height: 100vh;
+}
+
+.app-full-workspace {
+    padding: 0;
+    background: #f4f7fb;
 }
 
 div:not(.help-container) {

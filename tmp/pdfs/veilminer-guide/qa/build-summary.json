@@ -1,0 +1,10 @@
+{
+  "pdfPath": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\output\\pdf\\veilminer-app-user-guide.pdf",
+  "htmlPath": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\veilminer-guide\\veilminer-app-user-guide.html",
+  "pdfBytes": 2783306,
+  "screenshotCount": 24,
+  "screenshotFailures": [],
+  "contactSheetPath": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\veilminer-guide\\qa\\screenshot-contact-sheet.png",
+  "htmlPreviewPath": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\veilminer-guide\\qa\\html-preview-first-page.png",
+  "pdfPreviewPath": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\veilminer-guide\\qa\\pdf-preview.png"
+}

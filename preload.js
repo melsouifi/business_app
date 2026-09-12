@@ -2,19 +2,70 @@ const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 function replaceListener(channel, callback) {
     ipcRenderer.removeAllListeners(channel);
-    ipcRenderer.on(channel, (_event, data) => callback(data));
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on(channel, listener);
+    return () => ipcRenderer.removeListener(channel, listener);
+}
+
+function safeIpcValue(value, seen = new WeakSet()) {
+    if (value === null) return null;
+    if (value === undefined || typeof value === "function" || typeof value === "symbol") return undefined;
+    if (typeof value === "bigint") return value.toString();
+    if (typeof value !== "object") return value;
+    if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.toISOString() : "";
+    if (Buffer.isBuffer(value)) return value;
+    if (ArrayBuffer.isView(value)) return Array.from(value);
+    if (value instanceof ArrayBuffer) return Array.from(new Uint8Array(value));
+    if (seen.has(value)) return null;
+    seen.add(value);
+
+    if (Array.isArray(value)) {
+        const items = value.map((item) => {
+            const next = safeIpcValue(item, seen);
+            return next === undefined ? null : next;
+        });
+        seen.delete(value);
+        return items;
+    }
+
+    if (value instanceof Set) {
+        const items = Array.from(value, (item) => {
+            const next = safeIpcValue(item, seen);
+            return next === undefined ? null : next;
+        });
+        seen.delete(value);
+        return items;
+    }
+
+    if (value instanceof Map) {
+        const mapped = {};
+        for (const [key, entry] of value.entries()) {
+            const next = safeIpcValue(entry, seen);
+            if (next !== undefined) mapped[String(key)] = next;
+        }
+        seen.delete(value);
+        return mapped;
+    }
+
+    const output = {};
+    for (const [key, entry] of Object.entries(value)) {
+        const next = safeIpcValue(entry, seen);
+        if (next !== undefined) output[key] = next;
+    }
+    seen.delete(value);
+    return output;
 }
 
 contextBridge.exposeInMainWorld("electronAPI", {
-  startScraping: (params) => ipcRenderer.send("start-scraping", params),
-  onScrapingResult: (callback) => ipcRenderer.on("scraping-result", (_, data) => callback(data)),
+  startScraping: (params) => ipcRenderer.send("start-scraping-optimized", params),
+  onScrapingResult: (callback) => replaceListener("scraping-result", callback),
   requestPartialResult: () => ipcRenderer.send("request-partial-result"),
  stopScraping: () => ipcRenderer.send("stop-scraping"),
   scrapeWebsites: (urls) => ipcRenderer.invoke("scrape-websites", urls),
    scrapeReviews: (urls) => ipcRenderer.invoke("scrape-reviews", urls),
-   onScrapingProgress: (callback) => ipcRenderer.on("scraping-progress", (_, progress) => callback(progress)),
-     onCurrentData: (callback) =>
-    ipcRenderer.on("current-data", (_, data) => callback(data)),
+   onScrapingProgress: (callback) => replaceListener("scraping-progress", callback),
+  onCurrentData: (callback) =>
+    replaceListener("current-data", callback),
     notifyReady: () => ipcRenderer.send("renderer-ready"),
     // Sending data to Main
 getFilePath: (file) => {
@@ -31,12 +82,16 @@ getFilePath: (file) => {
     },
   startWhatsApp: (data) => ipcRenderer.send('start-whatsapp', data),
     openMediaDialog: () => ipcRenderer.invoke('open-media-dialog'),
+    whatsappLoadChats: (args) => ipcRenderer.invoke('whatsapp-load-chats', safeIpcValue(args || {})),
+    whatsappDisconnect: () => ipcRenderer.invoke('whatsapp-disconnect'),
 
     // ✅ Remove old listener before adding new — prevents stacking across sends
     onQRUpdate: (cb) => {
         ipcRenderer.removeAllListeners('whatsapp-qr');
         ipcRenderer.on('whatsapp-qr', cb);
     },
+    onWhatsAppLoading: (cb) => replaceListener('whatsapp-loading', cb),
+    onWhatsAppChats: (cb) => replaceListener('whatsapp-chats', cb),
     onProgressUpdate: (cb) => {
         ipcRenderer.removeAllListeners('whatsapp-progress');
         ipcRenderer.on('whatsapp-progress', cb);
@@ -87,15 +142,23 @@ facebookOpenProfileImportDialog: () => ipcRenderer.invoke('facebook-open-profile
 facebookOpenMediaDialog: () => ipcRenderer.invoke('facebook-open-media-dialog'),
 facebookImportProfiles: (filePaths) => ipcRenderer.invoke('facebook-import-profiles', filePaths),
 facebookExportProfiles: (args) => ipcRenderer.invoke('facebook-export-profiles', args),
+facebookExportPages: (args) => ipcRenderer.invoke('facebook-export-pages', args),
 facebookStartCollection: (args) => ipcRenderer.send('facebook-start-collection', args),
 facebookStopCollection: () => ipcRenderer.invoke('facebook-stop-collection'),
+facebookStartPageSearch: (args) => ipcRenderer.send('facebook-start-page-search', args),
+facebookStopPageSearch: () => ipcRenderer.invoke('facebook-stop-page-search'),
 facebookSendMessages: (args) => ipcRenderer.send('facebook-send-messages', args),
 facebookStopMessaging: () => ipcRenderer.invoke('facebook-stop-messaging'),
 onFacebookLoginStatus: (cb) => replaceListener('facebook-login-status', cb),
 onFacebookCollectionProgress: (cb) => replaceListener('facebook-collection-progress', cb),
 onFacebookCollectionResult: (cb) => replaceListener('facebook-collection-result', cb),
+onFacebookPageSearchProgress: (cb) => replaceListener('facebook-page-search-progress', cb),
+onFacebookPageSearchResult: (cb) => replaceListener('facebook-page-search-result', cb),
 onFacebookMessageProgress: (cb) => replaceListener('facebook-message-progress', cb),
 onFacebookMessageResult: (cb) => replaceListener('facebook-message-result', cb),
+whatsappCrm: (action, args) => ipcRenderer.invoke('whatsapp-crm', safeIpcValue({ action, args })),
+onWhatsAppCrmUpdate: (cb) => replaceListener('whatsapp-crm-update', cb),
+onWhatsAppCrmOpenConversation: (cb) => replaceListener('whatsapp-crm-open-conversation', cb),
 openExternal: (url) => ipcRenderer.invoke('open-external', url),
 });
 

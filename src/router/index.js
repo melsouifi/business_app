@@ -19,6 +19,8 @@ import SendEmailsTest from "../views/SendEmailsTest.vue";
 import WsSendTest from "../views/WsSendTest.vue";
 import LogerViewer from "../views/LogViewer.vue";
 import FacebookGroups from "../views/FacebookGroups.vue";
+import FacebookPageSearch from "../views/FacebookPageSearch.vue";
+import WhatsAppCRM from "../views/WhatsAppCRM.vue";
 
 const routes = [
   { path: "/home", name: "Home", component: Home },
@@ -26,6 +28,7 @@ const routes = [
   { path: "/scrape-websites", name: "ScrapeWebsites", component: ScrapeWebsites, meta: { requiresAuth: true } },
   { path: "/scrape-reviews", name: "ScrapeReviews", component: ScrapeReviews , meta: { requiresAuth: true }},
   { path: "/facebook-groups", name: "FacebookGroups", component: FacebookGroups, meta: { requiresAuth: true } },
+  { path: "/facebook-page-search", name: "FacebookPageSearch", component: FacebookPageSearch, meta: { requiresAuth: true } },
   { path: "/results", name: "Results", component: ResultsView },
   { path: "/results2", name: "Results2", component: ResultsView },
   { path: "/websites-results-view", name: "WebsitesResults", component: WebsitesResultsView },
@@ -34,7 +37,8 @@ const routes = [
   { path: "/payment", name: "payment", component: Payment , meta: { requiresAuth: true }},
   { path: "/current-data-view", name: "CurrentData", component: CurrentData, meta: { requiresAuth: false }},
    { path: "/dashboard", name: "dashboard", component: Dashboard },
-   { path: "/send-ws", name: "WsSend", component: WsSend },
+  { path: "/send-ws", name: "WsSend", component: WsSend },
+    { path: "/whatsapp-crm", name: "WhatsAppCRM", component: WhatsAppCRM, meta: { requiresAuth: true } },
     { path: "/send-emails", name: "SendEmails", component: SendEmails },
      { path: "/send-emails-test", name: "SendEmailsTest", component: SendEmailsTest },
      { path: "/send-ws-test", name: "WsSendTest", component: WsSendTest },

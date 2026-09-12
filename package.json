@@ -9,46 +9,49 @@
     "dev": "vite",
     "electron": "wait-on http://localhost:5173 && electron .",
     "start": "concurrently \"npm run dev\" \"npm run electron\"",
+    "test": "node --test tests/*.test.cjs",
     "build:vue": "vite build",
     "dist": "npm run build:vue && electron-builder"
   },
-"build": {
+  "build": {
     "appId": "com.business.finder",
     "productName": "Business Finder",
     "asar": true,
     "asarUnpack": [
-        "node_modules/**",
-        "helpers/**",
-        "scrapers/**"
+      "node_modules/**",
+      "helpers/**",
+      "scrapers/**"
     ],
     "files": [
-        "dist/**",
-        "electron_main.js",
-        "preload.js",
-        "helpers/**",
-        "scrapers/**",
-        "assets/**",
-        "node_modules/**"
+      "dist/**",
+      "electron_main.js",
+      "preload.js",
+      "helpers/**",
+      "scrapers/**",
+      "assets/**",
+      "node_modules/**"
     ],
     "extraResources": [],
     "directories": {
-        "buildResources": "build",
-        "output": "release"
+      "buildResources": "build",
+      "output": "release"
     },
     "win": {
-        "icon": "build/icons/map.ico",
-        "target": [
-            {
-                "target": "dir"
-            }
-        ]
+      "icon": "build/icons/map.ico",
+      "target": [
+        {
+          "target": "dir"
+        }
+      ]
     }
-},
+  },
   "dependencies": {
+    "@ngrok/ngrok": "^1.7.0",
     "axios": "^1.13.5",
     "debug": "^4.4.3",
     "electron-log": "^5.4.3",
     "firebase": "^12.9.0",
+    "form-data": "^4.0.5",
     "mime-types": "^3.0.2",
     "nodemailer": "^8.0.1",
     "puppeteer": "^19.11.1",

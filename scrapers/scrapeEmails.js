@@ -1,6 +1,7 @@
 const puppeteer = require("puppeteer-core");
 const delay = require("../helpers/delay");
 const sanitizeEmail = require("../helpers/sanitaizeEmails");
+const { withQuietChromiumArgs } = require("../helpers/chromiumFlags");
 const fs = require('fs');
 const path = require('path');
 
@@ -100,9 +101,15 @@ function isValidEmail(email) {
   return true;
 }
 
+function normalizeWebsiteUrl(value) {
+  const url = String(value || "").trim();
+  if (!url) return "";
+  return /^https?:\/\//i.test(url) ? url : `https://${url}`;
+}
+
 // -------- Browser Launcher -------- //
 async function launchBrowser({ headless }) {
-  const args = [
+  const args = withQuietChromiumArgs([
     "--no-sandbox",
     "--disable-setuid-sandbox",
     "--disable-dev-shm-usage",
@@ -110,7 +117,7 @@ async function launchBrowser({ headless }) {
     "--disable-gpu",
     "--disable-web-security",
     "--disable-features=IsolateOrigins,site-per-process"
-  ];
+  ]);
 
   if (chromePath) {
     console.log("Using system Chrome:", chromePath);
@@ -147,6 +154,7 @@ module.exports = getAllEmailsAndSocialLinks = async (data) => {
     item["Instagram"] = "";
     item["YouTube"] = "";
     item["LinkedIn"] = "";
+    item["Twitter"] = "";
   });
 
   console.log(`📊 Total records: ${data.length}`);
@@ -172,14 +180,11 @@ module.exports = getAllEmailsAndSocialLinks = async (data) => {
   const activeChunks = chunks.slice(0, maxBrowsers);
   console.log(`🚀 Launching ${activeChunks.length} parallel browsers for ${validData.length} websites...`);
 
-  const results = await Promise.all(
+  await Promise.all(
     activeChunks.map((chunk, idx) => scrapeChunk(chunk, idx + 1))
   );
 
-  const scrapedData = results.flat();
-  
-  // Merge scraped data with skipped data
-  const finalData = [...scrapedData, ...invalidData];
+  const finalData = data;
   
   console.log("✅ All scraping tasks finished.");
   return finalData;
@@ -219,24 +224,26 @@ const scrapeChunk = async (chunk, browserIndex) => {
     item["Instagram"] = "";
     item["YouTube"] = "";
     item["LinkedIn"] = "";
+    item["Twitter"] = "";
 
     // Normalize URL
-    let url = website;
-    if (!url.startsWith('http://') && !url.startsWith('https://')) {
-      url = 'https://' + url;
-    }
+    const url = normalizeWebsiteUrl(website);
+    item["Website"] = url;
 
     console.log(`Browser ${browserIndex}: ${i + 1}/${chunk.length} → ${website}`);
 
     try {
-      // Run email and social scraping in parallel
-      const [emails, socialLinks] = await Promise.all([
-        getEmails(url, page),
-        getSocialLinks(url, page)
-      ]);
+      await page.goto(url, {
+        timeout: 15000,
+        waitUntil: "domcontentloaded",
+      });
+      await delay(1);
+
+      const { emails, socialLinks } = await extractContactsFromLoadedPage(page);
+      const validEmails = emails.filter((email) => isValidEmail(email));
 
       // Add emails (up to 3)
-      emails.slice(0, 3).forEach((email, index) => {
+      validEmails.slice(0, 3).forEach((email, index) => {
         item[`email ${index + 1}`] = sanitizeEmail(email.toLowerCase());
       });
 
@@ -253,36 +260,79 @@ const scrapeChunk = async (chunk, browserIndex) => {
   return chunk;
 };
 
+const extractContactsFromLoadedPage = async (page) => {
+  const contacts = await page.evaluate(() => {
+    const normalizeAbsoluteUrl = (value) => {
+      const raw = String(value || "").trim();
+      if (!raw || raw.startsWith("javascript:") || raw.startsWith("#")) return "";
+      try {
+        return new URL(raw, location.href).href;
+      } catch (_) {
+        return raw;
+      }
+    };
+
+    const anchors = Array.from(document.querySelectorAll("a"));
+    const anchorData = anchors.map((anchor) => ({
+      href: normalizeAbsoluteUrl(anchor.getAttribute("href") || anchor.href || ""),
+      text: anchor.textContent || "",
+    }));
+    const combinedContent = [
+      document.body?.innerText || document.body?.textContent || "",
+      document.documentElement?.innerHTML || "",
+      anchorData.map((anchor) => `${anchor.href} ${anchor.text}`).join("\n"),
+    ].join("\n");
+    const emailRegex = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+    const emails = Array.from(new Set(combinedContent.match(emailRegex) || []));
+    const socialPatterns = {
+      Facebook: /(^|\.)facebook\.com$/i,
+      Instagram: /(^|\.)instagram\.com$/i,
+      YouTube: /(^|\.)youtube\.com$|(^|\.)youtu\.be$/i,
+      LinkedIn: /(^|\.)linkedin\.com$/i,
+      Twitter: /(^|\.)twitter\.com$|(^|\.)x\.com$/i,
+    };
+    const badSocialPath = /(share|sharer|intent|dialog|plugins|privacy|policy|terms|login|signup)/i;
+    const socialLinks = {};
+
+    for (const anchor of anchorData) {
+      if (!anchor.href) continue;
+
+      let parsed;
+      try {
+        parsed = new URL(anchor.href);
+      } catch (_) {
+        continue;
+      }
+
+      if (badSocialPath.test(parsed.pathname)) continue;
+
+      for (const [key, pattern] of Object.entries(socialPatterns)) {
+        if (!socialLinks[key] && pattern.test(parsed.hostname)) {
+          socialLinks[key] = parsed.href;
+        }
+      }
+    }
+
+    return { emails, socialLinks };
+  });
+
+  return {
+    emails: Array.isArray(contacts.emails) ? contacts.emails : [],
+    socialLinks: contacts.socialLinks || {},
+  };
+};
+
 // -------- Email Extraction -------- //
 const getEmails = async (url, page) => {
   try {
-    await page.goto(url, { 
+    await page.goto(normalizeWebsiteUrl(url), { 
       timeout: 10000, 
       waitUntil: "domcontentloaded" 
     });
+    await delay(1);
 
     // Extract emails directly from page content
-    const emails = await page.evaluate(() => {
-      const tags = [
-        "span", "a", "h1", "h2", "h3", "h4", "h5", "h6",
-        "li", "td", "th", "strong", "em", "b", "i", "u", "p", "div"
-      ];
-      
-      const regex = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g;
-      const foundEmails = new Set();
-
-      tags.forEach(tag => {
-        const elements = document.querySelectorAll(tag);
-        elements.forEach(el => {
-          const matches = el.textContent.match(regex);
-          if (matches) {
-            matches.forEach(email => foundEmails.add(email));
-          }
-        });
-      });
-
-      return Array.from(foundEmails);
-    });
+    const { emails } = await extractContactsFromLoadedPage(page);
 
     // Filter emails using the validation function
     const validEmails = emails.filter(email => isValidEmail(email));
@@ -299,27 +349,7 @@ const getEmails = async (url, page) => {
 // -------- Social Links Extraction -------- //
 const getSocialLinks = async (url, page) => {
   try {
-    // Extract social links from already loaded page
-    const socialLinks = await page.evaluate(() => {
-      const anchors = document.querySelectorAll("a");
-      const links = Array.from(anchors).map(a => a.href);
-
-      const socialPatterns = {
-        Facebook: /facebook\.com/i,
-        Instagram: /instagram\.com/i,
-        YouTube: /youtube\.com|youtu\.be/i,
-        LinkedIn: /linkedin\.com/i,
-      };
-
-      const result = {};
-      for (const [key, pattern] of Object.entries(socialPatterns)) {
-        const match = links.find(href => pattern.test(href));
-        if (match) result[key] = match;
-      }
-
-      return result;
-    });
-
+    const { socialLinks } = await extractContactsFromLoadedPage(page);
     return socialLinks;
   } catch (e) {
     console.error("Social link extraction error:", e.message);

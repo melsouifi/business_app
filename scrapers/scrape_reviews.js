@@ -1,6 +1,7 @@
 const puppeteer = require("puppeteer-core");
 const autoScroll = require("../helpers/autoScroll2");
 const delay = require('../helpers/delay');
+const { withQuietChromiumArgs } = require("../helpers/chromiumFlags");
 const fs = require('fs')
 const path = require('path')
 
@@ -41,7 +42,7 @@ async function launchBrowser({ headless }) {
     return await puppeteer.launch({
       executablePath: chromePath,
       headless,
-      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+      args: withQuietChromiumArgs(["--no-sandbox", "--disable-setuid-sandbox"]),
     });
   }
 
@@ -49,7 +50,7 @@ async function launchBrowser({ headless }) {
 
   return await puppeteer.launch({
     headless,
-    args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    args: withQuietChromiumArgs(["--no-sandbox", "--disable-setuid-sandbox"]),
   });
 }
 

@@ -1,6 +1,8 @@
 const createFacebookSession = require("./facebookSession");
 const { collectMembers } = require("./facebookMembers");
+const { collectFacebookPages } = require("./facebookPageSearch");
 const { sendMessages } = require("./facebookMessaging");
+const { dedupePages, exportPages } = require("./facebookPages");
 const {
   dedupeProfiles,
   exportProfiles,
@@ -16,6 +18,11 @@ function createFacebookService({ userDataPath, chromePath, log }) {
   };
 
   const messagingState = {
+    active: false,
+    stopRequested: false,
+  };
+
+  const pageSearchState = {
     active: false,
     stopRequested: false,
   };
@@ -74,9 +81,37 @@ function createFacebookService({ userDataPath, chromePath, log }) {
     return { success: true };
   }
 
+  async function startPageSearch(args, onProgress) {
+    if (pageSearchState.active) {
+      throw new Error("A Facebook Page search is already running.");
+    }
+
+    pageSearchState.active = true;
+    pageSearchState.stopRequested = false;
+
+    try {
+      return await collectFacebookPages({
+        session,
+        ...args,
+        onProgress,
+        shouldStop: () => pageSearchState.stopRequested,
+        log,
+      });
+    } finally {
+      pageSearchState.active = false;
+    }
+  }
+
+  function stopPageSearch() {
+    pageSearchState.stopRequested = true;
+    log.info("Facebook Page search stop requested");
+    return { success: true };
+  }
+
   return {
     checkSession: (args) => session.checkSession(args),
     close: () => session.close(),
+    exportPages: (filePath, pages, format) => exportPages(filePath, pages, format),
     exportProfiles: (filePath, profiles, format) => exportProfiles(filePath, profiles, format),
     importProfiles: (filePaths) => importProfiles(userDataPath, filePaths),
     login: (args) => session.login(args),
@@ -86,9 +121,12 @@ function createFacebookService({ userDataPath, chromePath, log }) {
     removeProfiles: () => [],
     replaceProfiles: (profiles) => dedupeProfiles(profiles || []),
     startCollection,
+    startPageSearch,
     startMessaging,
     stopCollection,
+    stopPageSearch,
     stopMessaging,
+    replacePages: (pages) => dedupePages(pages || []),
     upsertProfiles: (profiles) => {
       const normalized = dedupeProfiles(profiles || []);
       return { profiles: normalized, added: normalized.length, updated: 0, duplicates: 0 };

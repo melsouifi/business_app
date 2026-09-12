@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const puppeteer = require("puppeteer-core");
+const { withQuietChromiumArgs } = require("../../helpers/chromiumFlags");
 const { isLikelySessionExpiredText, sleep } = require("./facebookUtils");
 
 function createFacebookSession({ userDataPath, chromePath, log }) {
@@ -52,12 +53,12 @@ function createFacebookSession({ userDataPath, chromePath, log }) {
       headless: false,
       userDataDir: sessionDir,
       defaultViewport: null,
-      args: [
+      args: withQuietChromiumArgs([
         "--no-sandbox",
         "--disable-setuid-sandbox",
         "--disable-notifications",
         "--start-maximized",
-      ],
+      ]),
     };
 
     log.info("Facebook browser launch requested");

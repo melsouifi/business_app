@@ -1,0 +1,1709 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VeilMiner Business Finder App User Guide</title>
+  <style>
+    @page {
+      size: A4;
+      margin: 14mm 13mm 17mm;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      color: #172033;
+      background: #f4f7fb;
+      font-family: Arial, "Segoe UI", sans-serif;
+      font-size: 10.5pt;
+      line-height: 1.5;
+    }
+    a { color: inherit; text-decoration: none; }
+    .page {
+      min-height: 260mm;
+      padding: 0;
+      break-after: page;
+      page-break-after: always;
+    }
+    .page:last-child { break-after: auto; page-break-after: auto; }
+    .cover {
+      display: grid;
+      grid-template-rows: 1fr auto;
+      min-height: 268mm;
+      color: #ffffff;
+      background:
+        linear-gradient(135deg, rgba(10, 34, 52, 0.86), rgba(17, 130, 59, 0.72)),
+        url("file:///C:/Users/Office/Desktop/gm_vue_scraper/src/assets/images/veilminer.jpg") center / cover no-repeat;
+      padding: 23mm 20mm 19mm;
+      margin: -14mm -13mm -17mm;
+    }
+    .cover h1 {
+      max-width: 138mm;
+      margin: 0;
+      color: #ffffff;
+      font-size: 34pt;
+      line-height: 1.04;
+      font-weight: 900;
+      letter-spacing: 0;
+    }
+    .cover p {
+      max-width: 128mm;
+      margin: 8mm 0 0;
+      color: rgba(255, 255, 255, 0.88);
+      font-size: 13pt;
+      font-weight: 700;
+    }
+    .cover .brand {
+      display: inline-flex;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 13mm;
+      padding: 8px 12px;
+      border: 1px solid rgba(255,255,255,0.34);
+      background: rgba(255,255,255,0.14);
+      border-radius: 8px;
+      font-weight: 900;
+      text-transform: uppercase;
+      letter-spacing: 0;
+    }
+    .cover .meta {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      max-width: 155mm;
+    }
+    .cover .meta div {
+      min-height: 22mm;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: rgba(255,255,255,0.14);
+      border: 1px solid rgba(255,255,255,0.24);
+    }
+    .cover .meta span {
+      display: block;
+      color: rgba(255,255,255,0.72);
+      font-size: 8pt;
+      font-weight: 800;
+      text-transform: uppercase;
+    }
+    .cover .meta strong {
+      display: block;
+      margin-top: 3px;
+      color: #ffffff;
+      font-size: 10.5pt;
+    }
+    .kicker {
+      margin: 0 0 4mm;
+      color: #11823b;
+      font-size: 8pt;
+      font-weight: 900;
+      letter-spacing: 0;
+      text-transform: uppercase;
+    }
+    h1, h2, h3, p { overflow-wrap: anywhere; }
+    h1 {
+      margin: 0;
+      color: #102033;
+      font-size: 25pt;
+      line-height: 1.08;
+      font-weight: 900;
+      letter-spacing: 0;
+    }
+    h2 {
+      margin: 0 0 3mm;
+      color: #132235;
+      font-size: 12pt;
+      line-height: 1.2;
+      font-weight: 900;
+    }
+    p { margin: 0 0 4mm; }
+    ol {
+      margin: 0;
+      padding-left: 5.5mm;
+    }
+    li { margin-bottom: 2.2mm; }
+    .toc {
+      padding-top: 2mm;
+    }
+    .toc-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 3mm;
+      margin-top: 8mm;
+    }
+    .toc-grid a {
+      display: grid;
+      grid-template-columns: 11mm 1fr;
+      gap: 3mm;
+      min-height: 21mm;
+      padding: 4mm;
+      border: 1px solid #dbe5ef;
+      border-radius: 8px;
+      background: #ffffff;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .toc-grid span {
+      width: 9mm;
+      height: 9mm;
+      display: grid;
+      place-items: center;
+      color: #ffffff;
+      background: #11823b;
+      border-radius: 6px;
+      font-size: 7pt;
+      font-weight: 900;
+    }
+    .toc-grid strong {
+      display: block;
+      grid-column: 2;
+      color: #132235;
+      font-size: 10pt;
+      font-weight: 900;
+    }
+    .toc-grid small {
+      display: block;
+      grid-column: 2;
+      margin-top: 1mm;
+      color: #64748b;
+      font-size: 8.1pt;
+      line-height: 1.32;
+    }
+    .chapter {
+      padding-top: 1mm;
+    }
+    .chapter-head {
+      display: grid;
+      gap: 2mm;
+      padding-bottom: 5mm;
+      border-bottom: 2px solid #dbe5ef;
+    }
+    .purpose {
+      margin: 0;
+      max-width: 165mm;
+      color: #516173;
+      font-size: 11.2pt;
+      font-weight: 700;
+    }
+    .screenshot {
+      margin: 6mm 0;
+      padding: 3mm;
+      background: #ffffff;
+      border: 1px solid #dbe5ef;
+      border-radius: 8px;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .screenshot img {
+      display: block;
+      width: 100%;
+      max-height: 96mm;
+      object-fit: contain;
+      border-radius: 5px;
+      border: 1px solid #e5edf5;
+      background: #f8fafc;
+    }
+    .screenshot figcaption {
+      margin-top: 2.4mm;
+      color: #64748b;
+      font-size: 8.3pt;
+      font-weight: 700;
+      text-align: center;
+    }
+    .two-col {
+      display: grid;
+      grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+      gap: 7mm;
+      align-items: start;
+    }
+    .two-col > div {
+      min-width: 0;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .feature-table {
+      display: grid;
+      gap: 2.2mm;
+    }
+    .feature-row {
+      padding: 3mm;
+      border: 1px solid #dce7f0;
+      border-left: 3px solid #11823b;
+      border-radius: 8px;
+      background: #ffffff;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .feature-row strong {
+      display: block;
+      color: #102033;
+      font-size: 9.7pt;
+      font-weight: 900;
+    }
+    .feature-row span {
+      display: block;
+      margin-top: 1mm;
+      color: #526174;
+      font-size: 8.8pt;
+      line-height: 1.38;
+    }
+    .appendix {
+      padding-top: 2mm;
+    }
+    .matrix {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 6mm;
+      background: #ffffff;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .matrix th, .matrix td {
+      border: 1px solid #dbe5ef;
+      padding: 3mm;
+      vertical-align: top;
+      font-size: 8.6pt;
+    }
+    .matrix th {
+      color: #ffffff;
+      background: #172033;
+      text-align: left;
+      font-weight: 900;
+    }
+    .matrix td:first-child {
+      font-weight: 900;
+      color: #132235;
+    }
+    .note {
+      margin-top: 6mm;
+      padding: 4mm;
+      border: 1px solid #c9ead6;
+      border-radius: 8px;
+      background: #effaf3;
+      color: #1f5132;
+      font-weight: 700;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .footer-gap { height: 1mm; }
+    @media screen {
+      body { padding: 24px; }
+      .page {
+        width: 210mm;
+        min-height: 297mm;
+        margin: 0 auto 20px;
+        padding: 14mm 13mm 17mm;
+        background: #f8fafc;
+        box-shadow: 0 16px 48px rgba(15,23,42,0.16);
+      }
+      .cover { margin: -14mm -13mm -17mm; }
+    }
+  </style>
+</head>
+<body>
+  <section class="page cover">
+    <div>
+      <div class="brand">VeilMiner</div>
+      <h1>Business Finder App User Guide</h1>
+      <p>Step-by-step feature reference for finding local leads, enriching business data, exporting results, and managing outreach through email, WhatsApp, Facebook, and the WhatsApp CRM.</p>
+    </div>
+    <div class="meta">
+      <div><span>Edition</span><strong>App guideline PDF</strong></div>
+      <div><span>Generated</span><strong>September 9, 2026</strong></div>
+      <div><span>Scope</span><strong>All main screens and workflows</strong></div>
+    </div>
+  </section>
+  
+    <section class="page toc">
+      <p class="kicker">Contents</p>
+      <h1>Guide Map</h1>
+      <div class="toc-grid">
+        
+          <a href="#quick-start">
+            <span>01</span>
+            <strong>Quick Start</strong>
+            <small>Start here when opening VeilMiner for the first time.</small>
+          </a>
+        
+          <a href="#login-access">
+            <span>02</span>
+            <strong>Login And Access</strong>
+            <small>Use this screen to enter the app and control access to protected features.</small>
+          </a>
+        
+          <a href="#find-locations">
+            <span>03</span>
+            <strong>Find Locations</strong>
+            <small>Find businesses from Google Maps by keyword and location.</small>
+          </a>
+        
+          <a href="#maps-results">
+            <span>04</span>
+            <strong>Google Maps Results</strong>
+            <small>Review, filter, enrich, and export discovered businesses.</small>
+          </a>
+        
+          <a href="#current-data">
+            <span>05</span>
+            <strong>Current Data During A Scrape</strong>
+            <small>Inspect partial scraping data before the full job finishes.</small>
+          </a>
+        
+          <a href="#scrape-websites">
+            <span>06</span>
+            <strong>Scrape Emails And Social Links</strong>
+            <small>Extract contact details from known websites.</small>
+          </a>
+        
+          <a href="#website-results">
+            <span>07</span>
+            <strong>Website Results</strong>
+            <small>Validate and export website enrichment results.</small>
+          </a>
+        
+          <a href="#scrape-reviews">
+            <span>08</span>
+            <strong>Scrape Reviews</strong>
+            <small>Collect Google review text and reviewer metadata from map URLs.</small>
+          </a>
+        
+          <a href="#review-results">
+            <span>09</span>
+            <strong>Review Results</strong>
+            <small>Read and export collected Google reviews.</small>
+          </a>
+        
+          <a href="#facebook-page-search">
+            <span>10</span>
+            <strong>Facebook Page Search</strong>
+            <small>Find Facebook business pages and collect contact-ready page details.</small>
+          </a>
+        
+          <a href="#facebook-groups">
+            <span>11</span>
+            <strong>Facebook Group Sender</strong>
+            <small>Collect group members or import profiles, then send personalized Facebook messages.</small>
+          </a>
+        
+          <a href="#email-sender">
+            <span>12</span>
+            <strong>Email Bulk Sender</strong>
+            <small>Send bulk email campaigns from manual addresses or spreadsheet rows.</small>
+          </a>
+        
+          <a href="#whatsapp-bulk">
+            <span>13</span>
+            <strong>WhatsApp Bulk Sender</strong>
+            <small>Send direct WhatsApp outreach from a phone list with optional media.</small>
+          </a>
+        
+          <a href="#crm-setup">
+            <span>14</span>
+            <strong>WhatsApp CRM - Setup</strong>
+            <small>Connect the official WhatsApp Business Platform / Cloud API.</small>
+          </a>
+        
+          <a href="#crm-inbox">
+            <span>15</span>
+            <strong>WhatsApp CRM - Team Inbox</strong>
+            <small>Manage live customer conversations from one workspace.</small>
+          </a>
+        
+          <a href="#crm-new-chat">
+            <span>16</span>
+            <strong>WhatsApp CRM - New Chat</strong>
+            <small>Create or open a CRM conversation from a phone number.</small>
+          </a>
+        
+          <a href="#crm-contacts">
+            <span>17</span>
+            <strong>WhatsApp CRM - Contacts</strong>
+            <small>Maintain the central WhatsApp contact database.</small>
+          </a>
+        
+          <a href="#crm-campaigns">
+            <span>18</span>
+            <strong>WhatsApp CRM - Campaign Manager</strong>
+            <small>Create, schedule, run, and monitor WhatsApp campaigns.</small>
+          </a>
+        
+          <a href="#crm-templates">
+            <span>19</span>
+            <strong>WhatsApp CRM - Template Library</strong>
+            <small>Maintain template records used for campaigns and outside-window replies.</small>
+          </a>
+        
+          <a href="#crm-automation">
+            <span>20</span>
+            <strong>WhatsApp CRM - Automation Rules</strong>
+            <small>Automate common inbound-message responses.</small>
+          </a>
+        
+          <a href="#crm-analytics-limits">
+            <span>21</span>
+            <strong>WhatsApp CRM - Analytics And API Limits</strong>
+            <small>Measure CRM activity and monitor WhatsApp/Meta account health.</small>
+          </a>
+        
+          <a href="#logs">
+            <span>22</span>
+            <strong>Logs And Troubleshooting</strong>
+            <small>Inspect app activity when a scraper, sender, browser, or API workflow needs diagnosis.</small>
+          </a>
+        
+          <a href="#best-practices">
+            <span>23</span>
+            <strong>Operating Best Practices</strong>
+            <small>Use the app reliably and keep outreach workflows clean.</small>
+          </a>
+        
+      </div>
+    </section>
+  
+  
+    <section id="quick-start" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 01</p>
+        <h1>Quick Start</h1>
+        <p class="purpose">Start here when opening VeilMiner for the first time.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/02-overview.png" alt="Quick Start screen" />
+      <figcaption>Quick Start screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>VeilMiner is a desktop workflow for finding businesses, enriching lead data, exporting clean lists, and following up through email, WhatsApp, and Facebook tools.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Log in with the email and password for your account.</li><li>Open the home workspace and choose the task you want to run.</li><li>Use Find Locations first when you need new Google Maps leads.</li><li>Export or enrich the results, then move qualified contacts into email, WhatsApp, Facebook, or WhatsApp CRM follow-up.</li><li>Use Logs when a browser, scraper, sender, or API task needs troubleshooting.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Home workspace</strong>
+          <span>Shows the main modules: Google Maps discovery, website enrichment, reviews, Facebook tools, email, WhatsApp, WhatsApp CRM, and logs.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Help button</strong>
+          <span>Opens a support request modal from most screens. A logged-in user can submit a message to the support collection.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Recommended workflow</strong>
+          <span>Find leads, enrich details, export rows, run outreach, then track follow-up activity.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="login-access" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 02</p>
+        <h1>Login And Access</h1>
+        <p class="purpose">Use this screen to enter the app and control access to protected features.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/01-login.png" alt="Login And Access screen" />
+      <figcaption>Login And Access screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>Most operational pages are protected. The normal flow is to sign in, land on the home page, and continue while the account has an active trial or paid access.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Enter the account email.</li><li>Enter the account password.</li><li>Choose Login. After a successful login, the app routes to Home.</li><li>If the trial has expired, follow the payment screen to unlock full access.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Email/password fields</strong>
+          <span>Authenticate the user through Firebase auth.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Trial check</strong>
+          <span>The home screen checks the user record and can show trial days remaining or full-access status.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Payment routing</strong>
+          <span>Expired trial users are sent to the payment screen before protected tools can be used.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="find-locations" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 03</p>
+        <h1>Find Locations</h1>
+        <p class="purpose">Find businesses from Google Maps by keyword and location.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/03-find-locations.png" alt="Find Locations screen" />
+      <figcaption>Find Locations screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>This is the lead-discovery starting point. The app sends the search plan to the Electron scraper, listens for progress, and opens the results table when the run finishes.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Type a search phrase such as 'dental clinics in Cairo'.</li><li>Choose English language output if you want translated/English Google Maps pages.</li><li>Enable Display Scraping Window when you want to watch the browser automation.</li><li>Enable Scrape Emails &amp; Social Links when you want website enrichment during the same run.</li><li>Use country, state, and city selectors when you want the app to build searches across multiple locations.</li><li>Choose Start Scraping. Use Stop when you need to cancel a long run.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Search</strong>
+          <span>Main keyword or service query sent to Google Maps.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Language option</strong>
+          <span>Controls English-language scraping behavior.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Display scraping window</strong>
+          <span>Shows the browser while the scraper is running.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Scrape Emails &amp; Social Links</strong>
+          <span>Adds website email/social extraction after place discovery.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Search by country</strong>
+          <span>Lets the user choose a country, states, and cities instead of typing one location manually.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>View Current Data</strong>
+          <span>Appears during long scrapes once partial results exist, so progress can be reviewed before the run completes.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="maps-results" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 04</p>
+        <h1>Google Maps Results</h1>
+        <p class="purpose">Review, filter, enrich, and export discovered businesses.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/04-map-results.png" alt="Google Maps Results screen" />
+      <figcaption>Google Maps Results screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>Results are flattened into a searchable table. Rows can include place name, category, rating, review count, website, phone number, address, map URL, Google Place ID, email fields, and social links.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Use the search box to narrow results by place, city, email, website, phone, or address.</li><li>Use the filter dropdown to focus on all rows, rows with useful contact data, or rows missing useful contact data.</li><li>Export to Excel for spreadsheet work or JSON for automation handoff.</li><li>When email enrichment was not already completed, use Scrape Emails &amp; Socials from the results page.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Search and filter</strong>
+          <span>Keeps large tables manageable when many cities were scraped.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Excel export</strong>
+          <span>Creates an XLSX spreadsheet from visible rows.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>JSON export</strong>
+          <span>Creates structured JSON for backups or developer workflows.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Scrape Emails</strong>
+          <span>Runs the website scraper on result rows that have websites.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Pagination</strong>
+          <span>Keeps the results table usable when the scrape returns many businesses.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="current-data" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 05</p>
+        <h1>Current Data During A Scrape</h1>
+        <p class="purpose">Inspect partial scraping data before the full job finishes.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/05-current-data.png" alt="Current Data During A Scrape screen" />
+      <figcaption>Current Data During A Scrape screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>The Current Data view listens for partial scraper updates from the Electron process. It is useful during long country/state/city runs.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Start a Google Maps scrape from Find Locations.</li><li>When partial results exist, choose View Current Data.</li><li>Search, filter, and paginate the live dataset.</li><li>Export partial Excel or JSON if you need to save progress before stopping.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Live update listener</strong>
+          <span>Receives current data from the Electron bridge.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Filtered exports</strong>
+          <span>Exports the rows currently visible after search/filtering.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Progress protection</strong>
+          <span>Useful if a long scrape must be stopped but collected rows should be preserved.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="scrape-websites" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 06</p>
+        <h1>Scrape Emails And Social Links</h1>
+        <p class="purpose">Extract contact details from known websites.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/06-scrape-websites.png" alt="Scrape Emails And Social Links screen" />
+      <figcaption>Scrape Emails And Social Links screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>Use this when you already have website URLs or when you want a dedicated enrichment run separate from Google Maps discovery.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Paste one website URL per line or upload an Excel file.</li><li>Review the detected websites list.</li><li>Choose Start Scraping.</li><li>After completion, review extracted emails and social links in the results page.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Manual URL input</strong>
+          <span>Fast path for small batches.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Excel upload</strong>
+          <span>Reads URLs from spreadsheet cells.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Detected Websites</strong>
+          <span>Shows what the app found before the run starts.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Output fields</strong>
+          <span>Website, place name where available, emails, Facebook, Instagram, YouTube, LinkedIn, and other social links.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="website-results" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 07</p>
+        <h1>Website Results</h1>
+        <p class="purpose">Validate and export website enrichment results.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/07-website-results.png" alt="Website Results screen" />
+      <figcaption>Website Results screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>This table is focused on contacts found on websites. It is usually the final check before sending rows to email or CRM workflows.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Use the filter dropdown to focus on rows with emails or social links.</li><li>Scan each row for important contact channels.</li><li>Export Excel for sales work or JSON for a structured backup.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Email columns</strong>
+          <span>Stores one or more emails found on a site.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Social columns</strong>
+          <span>Stores Facebook, Instagram, YouTube, LinkedIn, X/Twitter, and other discovered profile links.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Clickable links</strong>
+          <span>URL values are shown as links when the table can identify them.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="scrape-reviews" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 08</p>
+        <h1>Scrape Reviews</h1>
+        <p class="purpose">Collect Google review text and reviewer metadata from map URLs.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/08-scrape-reviews.png" alt="Scrape Reviews screen" />
+      <figcaption>Scrape Reviews screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>The reviews tool is for market research, reputation checks, and understanding customer language for a business or category.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Paste Google Maps URLs or upload an Excel file that contains map links.</li><li>Review the detected URL list.</li><li>Start scraping reviews.</li><li>Export the collected review dataset as JSON from the results screen.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Manual URL input</strong>
+          <span>Accepts one URL per line.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Excel upload</strong>
+          <span>Extracts URLs from spreadsheet cells.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Detected URLs</strong>
+          <span>Confirms the list before the scraper starts.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Review output</strong>
+          <span>Includes reviewer name, rating, review date, review content, and profile link where available.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="review-results" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 09</p>
+        <h1>Review Results</h1>
+        <p class="purpose">Read and export collected Google reviews.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/09-review-results.png" alt="Review Results screen" />
+      <figcaption>Review Results screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>Review results are grouped by the source map URL and paginated for scanning.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Review the rating, date, text, and profile link for each collected review.</li><li>Move through pages when the dataset is large.</li><li>Export JSON for storage, analysis, or sharing with another tool.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Grouped URL heading</strong>
+          <span>Keeps each business or map target separate.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>JSON export</strong>
+          <span>Preserves review structure for later analysis.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Pagination</strong>
+          <span>Keeps longer review sets readable.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="facebook-page-search" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 10</p>
+        <h1>Facebook Page Search</h1>
+        <p class="purpose">Find Facebook business pages and collect contact-ready page details.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/10-facebook-page-search.png" alt="Facebook Page Search screen" />
+      <figcaption>Facebook Page Search screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>This tool opens a controlled Facebook browser session, searches pages by keyword and location, filters results, and exports structured page data.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Connect or check the saved Facebook session.</li><li>Enter a keyword, country, city, and max result settings.</li><li>Apply filters such as followers, likes, category, and contact availability.</li><li>Start the search and watch progress messages.</li><li>Sort or filter the results table, then export CSV or JSON.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Facebook Login</strong>
+          <span>Uses a saved browser session so the user does not need to log in every run.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Search settings</strong>
+          <span>Keyword, country, city, max results, and scroll behavior control the collection scope.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Contact filters</strong>
+          <span>Can focus on pages with email, phone, website, or any contact method.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Results table</strong>
+          <span>Shows page name, category, followers, likes, rating/reviews, contact fields, website, address, city, country, and source URLs.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>CSV/JSON export</strong>
+          <span>Exports visible page rows for outreach or CRM use.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="facebook-groups" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 11</p>
+        <h1>Facebook Group Sender</h1>
+        <p class="purpose">Collect group members or import profiles, then send personalized Facebook messages.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/11-facebook-groups.png" alt="Facebook Group Sender screen" />
+      <figcaption>Facebook Group Sender screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>Use this for Facebook group outreach workflows where you need a profile list, a selected range, optional media, and controlled send delays.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Connect the Facebook session.</li><li>Paste a Facebook group URL and choose max profiles, max scrolls, and scroll delay.</li><li>Scrape members or import a profile file.</li><li>Choose the row range to message and optionally export the member list.</li><li>Write a message using variables like {name} or {first_name}.</li><li>Add media if needed, set min/max delay, preview the message, then send.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Scrape/import modes</strong>
+          <span>Collect members from a group or load an existing CSV, XLSX, XLS, or JSON profile file.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Range selector</strong>
+          <span>Controls which rows will receive the message.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Personalization variables</strong>
+          <span>{name} inserts the full profile name; {first_name} inserts the first name.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Media attachments</strong>
+          <span>Adds images, videos, or other supported files through the Electron file picker.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Skip already sent</strong>
+          <span>Avoids sending to profiles already marked as sent.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Progress panel</strong>
+          <span>Shows current profile, sent count, failed count, skipped count, and waiting time.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="email-sender" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 12</p>
+        <h1>Email Bulk Sender</h1>
+        <p class="purpose">Send bulk email campaigns from manual addresses or spreadsheet rows.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/12-email-sender.png" alt="Email Bulk Sender screen" />
+      <figcaption>Email Bulk Sender screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>The email sender stores SMTP settings through the Electron backend, supports manual and Excel recipients, and records per-recipient campaign status.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Configure SMTP host, port, email address, password/app password, and SSL mode.</li><li>Paste recipients or upload an Excel file.</li><li>For Excel input, choose start and end rows to send.</li><li>Optionally add one attachment.</li><li>Enter a subject and message body. HTML is supported.</li><li>Start the campaign and watch transmission logs.</li><li>Export campaign results after completion.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>SMTP account</strong>
+          <span>Supports common SMTP servers such as Gmail with an app password.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Manual recipients</strong>
+          <span>Accepts one email per line.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Excel range</strong>
+          <span>Lets the user send only part of a spreadsheet.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Attachment picker</strong>
+          <span>Adds a file to every outgoing email.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Transmission logs</strong>
+          <span>Shows connection, send progress, finished status, and errors.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="whatsapp-bulk" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 13</p>
+        <h1>WhatsApp Bulk Sender</h1>
+        <p class="purpose">Send direct WhatsApp outreach from a phone list with optional media.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/13-whatsapp-bulk.png" alt="WhatsApp Bulk Sender screen" />
+      <figcaption>WhatsApp Bulk Sender screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>This sender is separate from the official WhatsApp CRM. It uses WhatsApp Web login and is best for direct manual-style outreach batches.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Scan the QR code if the WhatsApp Web session is not already connected.</li><li>Paste phone numbers with country code or upload an Excel file.</li><li>For Excel input, choose start and end rows.</li><li>Attach media if needed.</li><li>Write the message body.</li><li>Choose Verify &amp; Send Messages and monitor the logs/results.</li><li>Export campaign results to Excel after the run.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>QR login</strong>
+          <span>Connects a WhatsApp Web session.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Manual phone input</strong>
+          <span>Accepts one phone number per line.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Excel upload and row range</strong>
+          <span>Controls which spreadsheet rows will be messaged.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Media picker</strong>
+          <span>Adds files to messages.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Campaign Results</strong>
+          <span>Shows sent, failed, and total delivery result rows.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="crm-setup" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 14</p>
+        <h1>WhatsApp CRM - Setup</h1>
+        <p class="purpose">Connect the official WhatsApp Business Platform / Cloud API.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/14-crm-setup.png" alt="WhatsApp CRM - Setup screen" />
+      <figcaption>WhatsApp CRM - Setup screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>The CRM is built for official Cloud API operation. Manual Link Mode exists for wa.me drafts, but Cloud API is required for inbox sync, statuses, and automation.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Choose Official Cloud API when you want in-app sending, inbox sync, status updates, and automation.</li><li>Enter WhatsApp Business Account ID, Phone Number ID, API version, optional Meta App ID, permanent access token, app secret, webhook verify token, and public webhook URL.</li><li>Save settings and test the connection.</li><li>Check backend status for token, app secret, verify token, local webhook, and business phone.</li><li>Optionally upload a business profile photo and send a test message.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Cloud API settings</strong>
+          <span>Connects the desktop backend to the WhatsApp Business Platform.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Manual Link Mode</strong>
+          <span>Generates wa.me links only. It does not sync inbound messages, delivery statuses, read receipts, or automated replies.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Webhook URLs</strong>
+          <span>Local default is http://127.0.0.1:28783/webhooks/whatsapp; Meta needs a public HTTPS URL pointed to that endpoint or equivalent backend routing.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Backend secret handling</strong>
+          <span>Secrets are stored by the Electron backend; the renderer only receives redacted configuration flags.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="crm-inbox" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 15</p>
+        <h1>WhatsApp CRM - Team Inbox</h1>
+        <p class="purpose">Manage live customer conversations from one workspace.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/15-crm-inbox.png" alt="WhatsApp CRM - Team Inbox screen" />
+      <figcaption>WhatsApp CRM - Team Inbox screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>The inbox brings conversations, unread counts, assignment, lead stage, tags, messages, templates, quick replies, and internal notes into one screen.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Select a conversation from the inbox list.</li><li>Review message history, lead stage, assignment, tags, and contact details.</li><li>Use quick replies or templates for common responses.</li><li>Add internal notes for the team.</li><li>Refresh the inbox when needed or rely on live updates when the bridge is active.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Conversation list</strong>
+          <span>Shows open conversations, unread markers, status, preview, and last activity.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Thread pane</strong>
+          <span>Shows inbound and outbound messages with status context.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Lead triage</strong>
+          <span>Keeps stage, assigned agent, follow-up date, and tags next to the conversation.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Internal notes</strong>
+          <span>Stores team-only context without sending it to the customer.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="crm-new-chat" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 16</p>
+        <h1>WhatsApp CRM - New Chat</h1>
+        <p class="purpose">Create or open a CRM conversation from a phone number.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/17-crm-new-chat.png" alt="WhatsApp CRM - New Chat screen" />
+      <figcaption>WhatsApp CRM - New Chat screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>New Chat is a fast way to add a lead, set the correct CRM metadata, and prepare the first message.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Choose New Chat from the Team Inbox.</li><li>Enter phone number and optional contact name.</li><li>Set lead stage, agent, follow-up date, opt-in status, and tags.</li><li>Write a draft message or prepare an approved template depending on Cloud API availability.</li><li>Start the chat to create or open the conversation.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Opt-in field</strong>
+          <span>Keeps compliance status visible before messaging.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Draft field</strong>
+          <span>Prepares a first response without losing context.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Template readiness</strong>
+          <span>Shows when the account can send approved templates.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="crm-contacts" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 17</p>
+        <h1>WhatsApp CRM - Contacts</h1>
+        <p class="purpose">Maintain the central WhatsApp contact database.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/18-crm-contacts.png" alt="WhatsApp CRM - Contacts screen" />
+      <figcaption>WhatsApp CRM - Contacts screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>Contacts are where imported leads, CRM conversations, opt-in status, stages, sources, and tags meet.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Import contacts from CSV, XLSX, or XLS.</li><li>Search contacts or filter by lead stage and tag.</li><li>Select contacts for export, removal, or campaign audience use.</li><li>Export contacts as CSV, JSON, or XLSX.</li><li>Open a chat from any contact row when follow-up is needed.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Search and filters</strong>
+          <span>Find contacts by name, phone, tag, source, stage, or related fields.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Bulk selection</strong>
+          <span>Feeds campaign audience selection and removal workflows.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Export formats</strong>
+          <span>CSV, JSON, and XLSX exports are available.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Contact fields</strong>
+          <span>Name, phone, WhatsApp ID, tags, source, opt-in status, lead stage, and last message date.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="crm-campaigns" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 18</p>
+        <h1>WhatsApp CRM - Campaign Manager</h1>
+        <p class="purpose">Create, schedule, run, and monitor WhatsApp campaigns.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/19-crm-campaigns.png" alt="WhatsApp CRM - Campaign Manager screen" />
+      <figcaption>WhatsApp CRM - Campaign Manager screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>Campaign Manager can use saved CRM contacts, typed phone numbers, or imported spreadsheet audiences. It supports approved templates and direct message mode.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Choose campaign name, type, template/message, language, and variables.</li><li>Add media if using direct message delivery and the media fits WhatsApp limits.</li><li>Choose recipients from saved contacts, manual numbers, or imported files.</li><li>Set the start time and send interval.</li><li>Launch or schedule the campaign.</li><li>Use the Delivery Queue to refresh, run now, cancel, remove, or review scheduled and archived campaigns.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Readiness panel</strong>
+          <span>Shows whether content, audience, template variables, Cloud API mode, and media limits are ready.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Audience sources</strong>
+          <span>Saved contacts, pasted numbers, and CSV/XLSX/XLS imports can be combined and deduplicated.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Template delivery</strong>
+          <span>Uses Meta-approved templates for compliant campaign sends.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Direct message delivery</strong>
+          <span>Uses normal text/media content when allowed by account and conversation rules.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Queue metrics</strong>
+          <span>Shows active campaigns, running count, pending recipients, and next scheduled send.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="crm-templates" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 19</p>
+        <h1>WhatsApp CRM - Template Library</h1>
+        <p class="purpose">Maintain template records used for campaigns and outside-window replies.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/20-crm-templates.png" alt="WhatsApp CRM - Template Library screen" />
+      <figcaption>WhatsApp CRM - Template Library screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>Template Library keeps local records for approved Meta templates and drafts. These records make campaign setup faster and reduce variable mistakes.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Review approved templates and drafts.</li><li>Create a new template record or edit an existing one.</li><li>Set template name, language, category, status, variables, and body.</li><li>Use a template directly in Campaign Manager when it is approved.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Approved status</strong>
+          <span>Only approved templates can be used for compliant template campaign delivery.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Variables</strong>
+          <span>Keeps expected placeholders visible so campaign values match the template body.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Presets</strong>
+          <span>Provide quick starting points for common template types.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="crm-automation" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 20</p>
+        <h1>WhatsApp CRM - Automation Rules</h1>
+        <p class="purpose">Automate common inbound-message responses.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/21-crm-automation.png" alt="WhatsApp CRM - Automation Rules screen" />
+      <figcaption>WhatsApp CRM - Automation Rules screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>Automation rules run for inbound webhook messages in Cloud API mode. They are useful for common keywords, away-hours replies, and controlled repeat responses.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Open Automation in the CRM sidebar.</li><li>Enable or disable each rule.</li><li>Edit the reply text.</li><li>For keyword rules, define comma-separated keywords.</li><li>For away-hours rules, set start and end hours.</li><li>Set minutes between replies to prevent repeated automatic responses.</li><li>Save Rules.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Keyword rules</strong>
+          <span>Trigger when inbound messages match configured words such as pricing, cost, or demo.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Away-hours rules</strong>
+          <span>Respond automatically outside normal team availability.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Cooldown</strong>
+          <span>Controls the minimum time between repeated automation replies.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="crm-analytics-limits" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 21</p>
+        <h1>WhatsApp CRM - Analytics And API Limits</h1>
+        <p class="purpose">Measure CRM activity and monitor WhatsApp/Meta account health.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/22-crm-analytics.png" alt="WhatsApp CRM - Analytics And API Limits screen" />
+      <figcaption>WhatsApp CRM - Analytics And API Limits screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>The CRM includes local analytics for sales operations and API-limit views for Cloud API account visibility.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Use Analytics to review conversations, open leads, unread conversations, new contacts, sent messages, received messages, and campaign activity.</li><li>Use date filters when you need a specific reporting window.</li><li>Use Limits to check local usage, Meta messaging analytics, Graph usage headers, phone/account state, quality rating, throughput, and request errors.</li><li>Refresh Meta usage when you need the latest account snapshot.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Analytics cards</strong>
+          <span>Summarize conversation and message activity from saved CRM data.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>API health strip</strong>
+          <span>Shows status indicators such as messaging tier, quality, phone status, throughput, and account mode.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Usage panels</strong>
+          <span>Separate local usage, Meta analytics, Graph usage, and request-error diagnostics.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Limit parameters</strong>
+          <span>Lists individual values checked across account, phone, WABA, local usage, and request categories.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/23-crm-limits.png" alt="WhatsApp CRM - Analytics And API Limits secondary screen" />
+      <figcaption>WhatsApp CRM - Analytics And API Limits secondary screen</figcaption>
+    </figure>
+  
+    </section>
+  
+    <section id="logs" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 22</p>
+        <h1>Logs And Troubleshooting</h1>
+        <p class="purpose">Inspect app activity when a scraper, sender, browser, or API workflow needs diagnosis.</p>
+      </div>
+      
+    <figure class="screenshot">
+      <img src="file:///C:/Users/Office/Desktop/gm_vue_scraper/tmp/pdfs/veilminer-guide/screenshots/24-logs.png" alt="Logs And Troubleshooting screen" />
+      <figcaption>Logs And Troubleshooting screen</figcaption>
+    </figure>
+  
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>The log viewer reads the Electron app log and gives basic filtering controls so errors and progress messages can be found quickly.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Choose Refresh to reload the current log.</li><li>Use Test Log to confirm logging is working.</li><li>Open Folder when you need the raw log file.</li><li>Filter by text such as whatsapp, error, chrome, facebook, or scraper.</li><li>Filter by level when you need only info, warning, or error messages.</li><li>Enable auto refresh during long tasks.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Status bar</strong>
+          <span>Shows log path and line counts.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Text filter</strong>
+          <span>Narrows noisy logs to the task you are debugging.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Level filter</strong>
+          <span>Focuses on errors or warnings.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Auto refresh</strong>
+          <span>Keeps the viewer updated while jobs are running.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+    <section id="best-practices" class="page chapter">
+      <div class="chapter-head">
+        <p class="kicker">Chapter 23</p>
+        <h1>Operating Best Practices</h1>
+        <p class="purpose">Use the app reliably and keep outreach workflows clean.</p>
+      </div>
+      
+      <div class="two-col">
+        <div>
+          <h2>What It Does</h2>
+          <p>These practices are not separate screens, but they affect day-to-day success with VeilMiner.</p>
+          <h2>How To Use It</h2>
+          <ol>
+            <li>Start with a narrow keyword and a small city test before launching large country/state jobs.</li><li>Export raw results before heavy filtering or manual cleanup.</li><li>Keep Chrome installed and available because the scrapers and Facebook tools depend on browser automation.</li><li>Use app passwords or provider-approved SMTP credentials for email sending.</li><li>Respect platform rules, opt-in requirements, unsubscribe requests, and local messaging laws.</li><li>Use Cloud API mode for WhatsApp CRM when you need reliable status tracking and automation.</li><li>Keep webhook URLs stable and public HTTPS when using Meta webhooks.</li><li>Use Logs after every failed run before retrying, so you know whether the issue is login, network, selector, rate limit, credentials, or input data.</li>
+          </ol>
+        </div>
+        <div>
+          <h2>Feature Reference</h2>
+          
+    <div class="feature-table">
+      
+        <div class="feature-row">
+          <strong>Data quality</strong>
+          <span>Clean phone numbers, websites, and emails before sending campaigns.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Credential safety</strong>
+          <span>Avoid sharing SMTP, Facebook, Meta, or WhatsApp credentials in screenshots or exports.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Small-batch testing</strong>
+          <span>Send to a small audience first to verify formatting, links, media, and account status.</span>
+        </div>
+      
+        <div class="feature-row">
+          <strong>Backups</strong>
+          <span>Keep Excel/JSON exports for important lead lists and campaign results.</span>
+        </div>
+      
+    </div>
+  
+        </div>
+      </div>
+      
+    </section>
+  
+  <section class="page appendix">
+    <p class="kicker">Appendix</p>
+    <h1>Files, Exports, And Setup Notes</h1>
+    <p class="purpose">Use this reference when preparing input files, choosing export formats, or setting up backend services.</p>
+    <table class="matrix">
+      <thead><tr><th>Area</th><th>Inputs</th><th>Outputs</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>Find Locations</td><td>Search keyword, country/state/city selectors</td><td>Excel, JSON, current data, maps result rows</td><td>Enable email/social scraping when you want enrichment during the same run.</td></tr>
+        <tr><td>Website Scraper</td><td>Manual URLs, XLSX, XLS</td><td>Emails, social links, Excel, JSON</td><td>Best used after collecting websites from Maps or another list.</td></tr>
+        <tr><td>Review Scraper</td><td>Google Maps URLs, XLSX, XLS</td><td>Google review JSON</td><td>Useful for research and reputation analysis.</td></tr>
+        <tr><td>Facebook Tools</td><td>Saved Facebook session, page keywords, group URLs, imported profile files</td><td>Page CSV/JSON, profile XLSX, message progress</td><td>Session, verification, CAPTCHA, or platform limits can interrupt browser automation.</td></tr>
+        <tr><td>Email Sender</td><td>SMTP settings, manual emails, spreadsheet rows, optional attachment</td><td>Transmission logs and campaign result export</td><td>Use provider-approved app passwords and send small tests before a large batch.</td></tr>
+        <tr><td>WhatsApp Bulk Sender</td><td>WhatsApp Web session, phone numbers, spreadsheet rows, media, message body</td><td>Campaign result export</td><td>Separate from the official WhatsApp CRM Cloud API flow.</td></tr>
+        <tr><td>WhatsApp CRM</td><td>Cloud API credentials, webhook URL, contacts, templates, campaign audiences</td><td>Inbox, contact exports, campaign queue, analytics, API usage</td><td>Cloud API mode is required for inbox sync, delivery/read/failed statuses, webhooks, and automation.</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      Compliance reminder: only send messages to people and businesses you are allowed to contact. Keep opt-in status, unsubscribe requests, platform rules, and local regulations in mind before launching any outreach campaign.
+    </div>
+  </section>
+</body>
+</html>

@@ -14,21 +14,22 @@
             <span class="text-green-700">{{ filteredResults.length }}</span>
         </h3>
 
-        <!-- Filters -->
         <div class="mb-6 flex flex-wrap items-center gap-4">
+            <input v-model.trim="resultSearch" type="search" placeholder="Search location or result"
+                class="w-80 border px-3 py-2 rounded shadow focus:outline-none focus:ring-2 focus:ring-blue-400" />
+
             <label class="font-semibold text-gray-700">Filter:</label>
             <select v-model="selectedFilter" class="border px-3 py-2 rounded shadow">
                 <option value="">All</option>
                 <option value="emails">Emails Only</option>
                 <option value="noWebsites">No Website</option>
                 <option value="haveWebsites">Website</option>
-                <option value="rating">Rating (High → Low)</option>
-                <!-- <option value="reviews">Reviews (High → Low)</option> -->
-                <option value="unique">Remove Duplicates (Same Map URL)</option>
+                <option value="rating">Rating (High to Low)</option>
+                <option value="reviews">Reviews (High to Low)</option>
+                <option value="unique">Remove Duplicates</option>
             </select>
         </div>
 
-        <!-- Export buttons -->
         <div v-if="filteredResults.length" class="mb-4 flex flex-row gap-3 justify-items-end items-end">
             <button @click="exportToExcel" class="px-4 py-2 bg-green-500 text-white rounded shadow">
                 Save as Excel
@@ -38,14 +39,12 @@
             </button>
         </div>
 
-        <!-- Table container -->
         <div v-if="filteredResults.length" class="relative p-2">
             <div class="min-w-max">
                 <table class="table-auto border-collapse">
                     <thead class="bg-gray-100 text-gray-700 sticky top-0 z-40">
                         <tr>
-                            <th
-                                class="w-20 px-4 py-2 border text-sm font-semibold sticky left-0 bg-gray-100 z-50 shadow-md">
+                            <th class="w-20 px-4 py-2 border text-sm font-semibold sticky left-0 bg-gray-100 z-50 shadow-md">
                                 #
                             </th>
                             <th v-for="key in headers" :key="key"
@@ -56,15 +55,13 @@
                     </thead>
 
                     <tbody>
-                        <tr v-for="(row, idx) in paginatedResults" :key="idx" class="hover:bg-gray-50">
+                        <tr v-for="(row, idx) in paginatedResults" :key="row._dedupeKey || idx" class="hover:bg-gray-50">
                             <td class="w-20 px-4 py-2 border text-gray-600 sticky left-0 bg-white z-30 shadow-md">
                                 {{ (currentPage - 1) * itemsPerPage + idx + 1 }}
                             </td>
 
-                            <td v-for="key in headers" :key="key"
-                                class="px-4 py-2 border align-top break-words max-w-[300px]">
-                                <a v-if="isUrl(row[key])" :href="row[key]" target="_blank"
-                                    class="text-blue-500 underline">
+                            <td v-for="key in headers" :key="key" class="px-4 py-2 border align-top break-words max-w-[300px]">
+                                <a v-if="isUrl(row[key])" :href="row[key]" target="_blank" class="text-blue-500 underline">
                                     {{ key === "Main Image" ? "View Image" : "View Link" }}
                                 </a>
                                 <span v-else>{{ row[key] }}</span>
@@ -75,7 +72,6 @@
             </div>
         </div>
 
-        <!-- Pagination -->
         <div v-if="filteredResults.length > itemsPerPage" class="flex justify-center items-center gap-2 mt-4">
             <button @click="goToPage(currentPage - 1)" :disabled="currentPage === 1"
                 class="px-3 py-1 border rounded disabled:opacity-50">
@@ -97,134 +93,111 @@
 </template>
 
 <script setup>
-import { ref, onMounted, computed, nextTick } from "vue";
+import { ref, onMounted, computed, watch } from "vue";
 import * as XLSX from "xlsx";
+import {
+    buildHeaders,
+    exportRows,
+    hasEmail,
+    isUrl,
+    numericRating,
+    numericReviews,
+    prepareLocationRows,
+} from "../utils/locationResults.js";
 
-const results = ref([]);
 const flatResults = ref([]);
 const headers = ref([]);
 const time = ref("");
 const currentPage = ref(1);
 const itemsPerPage = 20;
 const selectedFilter = ref("");
+const resultSearch = ref("");
 
-// ✅ Process data in small async chunks
-async function processData(decoded) {
-    const temp = [];
-    const data = decoded.results || [];
-
-    for (let i = 0; i < data.length; i++) {
-        const item = data[i];
-        const results = item.results || [];
-
-        for (let j = 0; j < results.length; j++) {
-            const r = results[j];
-            temp.push({
-                country: item.country || "",
-                state: item.state || "",
-                cities: item.cities?.length ? item.cities.join(", ") : "",
-                ...r,
-            });
-        }
-
-        if (i % 3 === 0) await nextTick();
-    }
-
-    // ✅ Remove empty or invalid URLs
-    const valid = temp.filter((r) => r["Map Url"] && r["Map Url"].trim() !== "");
-
-    // ✅ Compute headers dynamically
-    const keys = Object.keys(valid[0] || {});
-    const dynamicHeaders = keys.filter((key) => {
-        if (["country", "state", "cities"].includes(key)) {
-            return valid.some((row) => row[key] && row[key].trim() !== "");
-        }
-        return true;
-    });
-
-    flatResults.value = valid;
-    headers.value = dynamicHeaders;
-    time.value = decoded.time || "Partial Results";
-    console.log(`✅ Processed ${valid.length} results`);
+function setLocationResults(raw) {
+    const prepared = prepareLocationRows(Array.isArray(raw) ? raw : []);
+    flatResults.value = prepared.uniqueRows;
+    headers.value = buildHeaders(flatResults.value);
+    currentPage.value = 1;
 }
 
-// ✅ Listen for IPC data
 onMounted(() => {
-    window.electronAPI.onCurrentData(async (decoded) => {
-        console.log("✅ Received Current Data:", decoded);
-        results.value = decoded.results || [];
-        await processData(decoded);
+    window.electronAPI.onCurrentData((decoded) => {
+        setLocationResults(decoded?.results || []);
+        time.value = decoded?.time || "Partial Results";
     });
     window.electronAPI.notifyReady();
 });
 
-// --- Filters ---
 const filteredResults = computed(() => {
     let data = [...flatResults.value];
 
     switch (selectedFilter.value) {
         case "emails":
-            data = data.filter((r) => r["email 1"] || r["email 2"] || r["email 3"]);
+            data = data.filter(hasEmail);
             break;
         case "noWebsites":
-            data = data.filter((r) => !r["Website"] || r["Website"].trim() === "");
+            data = data.filter((r) => !String(r["Website"] || "").trim());
             break;
         case "haveWebsites":
-            data = data.filter((r) => r["Website"] && r["Website"].trim() !== "");
+            data = data.filter((r) => String(r["Website"] || "").trim());
             break;
         case "rating":
             data = data
-                .filter((r) => r["Rating"] && !isNaN(parseFloat(r["Rating"])))
-                .sort((a, b) => parseFloat(b["Rating"]) - parseFloat(a["Rating"]));
+                .filter((r) => numericRating(r) > 0)
+                .sort((a, b) => numericRating(b) - numericRating(a));
             break;
         case "reviews":
             data = data
-                .filter(
-                    (r) =>
-                        r["Number Of Reviews"] &&
-                        !isNaN(parseInt(r["Number Of Reviews"])) &&
-                        parseInt(r["Number Of Reviews"]) > 0
-                )
-                .sort(
-                    (a, b) =>
-                        parseInt(b["Number Of Reviews"]) - parseInt(a["Number Of Reviews"])
-                );
+                .filter((r) => numericReviews(r) > 0)
+                .sort((a, b) => numericReviews(b) - numericReviews(a));
             break;
         case "unique":
-            // ✅ Deduplicate by Map URL
-            data = Array.from(
-                new Map(data.map((item) => [item["Map Url"], item])).values()
-            );
+            data = uniqueRows(data);
             break;
     }
+
+    const query = resultSearch.value.toLowerCase();
+    if (query) data = data.filter((row) => rowMatchesSearch(row, query));
 
     return data;
 });
 
-// --- Pagination ---
-const totalPages = computed(() =>
-    Math.ceil(filteredResults.value.length / itemsPerPage)
-);
+watch([selectedFilter, resultSearch], () => {
+    currentPage.value = 1;
+});
+
+const totalPages = computed(() => Math.ceil(filteredResults.value.length / itemsPerPage));
+
 const paginatedResults = computed(() => {
     const start = (currentPage.value - 1) * itemsPerPage;
     return filteredResults.value.slice(start, start + itemsPerPage);
 });
+
 function goToPage(page) {
     if (page >= 1 && page <= totalPages.value) currentPage.value = page;
 }
-function isUrl(value) {
-    return typeof value === "string" && value.startsWith("http");
+
+function uniqueRows(rows) {
+    const seen = new Set();
+    return rows.filter((row) => {
+        const key = row._dedupeKey || row["Map Url"] || JSON.stringify(row);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
 }
 
-// --- Export functions ---
-function exportToJson() {
-    const filtered = filteredResults.value.map((row) => {
-        const obj = {};
-        headers.value.forEach((h) => (obj[h] = row[h]));
-        return obj;
-    });
+function rowMatchesSearch(row, query) {
+    return Object.entries(row)
+        .filter(([key]) => !key.startsWith("_"))
+        .flatMap(([, value]) => Array.isArray(value) ? value : [value])
+        .join(" ")
+        .toLowerCase()
+        .includes(query);
+}
 
-    const blob = new Blob([JSON.stringify(filtered, null, 2)], {
+function exportToJson() {
+    const blob = new Blob([JSON.stringify(exportRows(filteredResults.value, headers.value), null, 2)], {
         type: "application/json",
     });
     const url = URL.createObjectURL(blob);
@@ -236,13 +209,7 @@ function exportToJson() {
 }
 
 function exportToExcel() {
-    const filtered = filteredResults.value.map((row) => {
-        const obj = {};
-        headers.value.forEach((h) => (obj[h] = row[h]));
-        return obj;
-    });
-
-    const worksheet = XLSX.utils.json_to_sheet(filtered);
+    const worksheet = XLSX.utils.json_to_sheet(exportRows(filteredResults.value, headers.value));
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Current Data");
     XLSX.writeFile(workbook, "current_data.xlsx");

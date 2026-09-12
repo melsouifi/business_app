@@ -40,6 +40,12 @@
                 </button>
             </router-link>
 
+            <router-link to="/facebook-page-search" class="action-link">
+                <button class="action-btn">
+                    <i class="fas fa-search-location"></i> <span>Facebook Page Search</span>
+                </button>
+            </router-link>
+
             <router-link to="/send-emails" class="action-link">
                 <button class="action-btn">
                     <i class="fas fa-envelope"></i> <span>Send Emails</span>
@@ -49,6 +55,12 @@
             <router-link to="/send-ws" class="action-link">
                 <button class="action-btn">
                     <i class="fas fa-comment-dots"></i> <span>Send WhatsApp</span>
+                </button>
+            </router-link>
+
+            <router-link to="/whatsapp-crm" class="action-link">
+                <button class="action-btn">
+                    <i class="fas fa-inbox"></i> <span>WhatsApp CRM</span>
                 </button>
             </router-link>
 

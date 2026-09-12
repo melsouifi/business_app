@@ -1,38 +1,90 @@
-module.exports = async (page, selector) => {
-  await page.evaluate(async (selector) => {
-    const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-    await delay(3)
-    const box = document.querySelector(selector);
-    if (!box) {
-      console.log('no box');
-      return;
+function readLimit(value, fallback, min, max) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(number)));
+}
+
+function stopError() {
+  return new Error("Scraping stopped by user.");
+}
+
+async function sleepInterruptibly(ms, shouldStop) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (shouldStop?.()) throw stopError();
+    await sleep(Math.min(250, deadline - Date.now()));
+  }
+}
+
+module.exports = async (page, selector, options = {}) => {
+  const maxScrolls = readLimit(options.maxScrolls, 40, 1, 500);
+  const stableLimit = readLimit(options.stableLimit, 2, 1, 20);
+  const delayMinMs = readLimit(options.delayMinMs, 450, 100, 10000);
+  const delayMaxMs = readLimit(options.delayMaxMs, 850, delayMinMs, 15000);
+  const shouldStop = typeof options.shouldStop === "function" ? options.shouldStop : () => false;
+
+  let lastHeight = 0;
+  let lastTop = 0;
+  let lastResultCount = 0;
+  let stableCount = 0;
+  let scrolls = 0;
+
+  for (; scrolls < maxScrolls; scrolls += 1) {
+    if (shouldStop()) throw stopError();
+
+    const metrics = await page
+      .evaluate((targetSelector) => {
+        const box = document.querySelector(targetSelector);
+        if (!box) return { missing: true };
+
+        const previousTop = box.scrollTop;
+        const previousHeight = box.scrollHeight;
+        box.scrollBy(0, Math.max(box.clientHeight * 1.8, 1200));
+        const resultCount = document.querySelectorAll(
+          'a.hfpxzc[href], a[href*="/maps/place/"], a[href*="google.com/maps/place/"]'
+        ).length;
+
+        const endMarker = Array.from(document.querySelectorAll('[role="status"], span, div'))
+          .slice(0, 800)
+          .some((el) => /you'?ve reached the end|end of results|no more results/i.test(el.innerText || el.textContent || ""));
+
+        return {
+          missing: false,
+          previousTop,
+          previousHeight,
+          top: box.scrollTop,
+          height: box.scrollHeight,
+          clientHeight: box.clientHeight,
+          resultCount,
+          atBottom: box.scrollTop + box.clientHeight >= box.scrollHeight - 16,
+          endMarker,
+        };
+      }, selector)
+      .catch(() => ({ missing: true }));
+
+    if (metrics.missing) {
+      return { missing: true, scrolls, stableCount };
     }
 
-    let lastHeight = 0;
-    let stableCount = 0;
+    const moved = metrics.top !== lastTop;
+    const grew = metrics.height !== lastHeight;
+    const foundMoreResults = metrics.resultCount !== lastResultCount;
+    if (!moved && !grew && !foundMoreResults) stableCount += 1;
+    else stableCount = 0;
 
-    // Try up to 40 scroll cycles (tweak this if needed)
-    for (let i = 0; i < 40; i++) {
-      console.log(i)
-      box.scrollTo(0, box.scrollHeight + 1000);
-      await delay(2000 + Math.random() * 1000); // random human-like delay
+    lastTop = metrics.top;
+    lastHeight = metrics.height;
+    lastResultCount = metrics.resultCount;
 
-      const newHeight = box.scrollHeight;
+    options.onScroll?.({ ...metrics, scrolls: scrolls + 1, stableCount });
 
-      // Check if height changed (new results loaded)
-      if (newHeight === lastHeight) {
-        stableCount++;
-      } else {
-        stableCount = 0;
-        lastHeight = newHeight;
-      }
+    if (metrics.endMarker || (metrics.atBottom && stableCount >= stableLimit)) break;
 
-      // Stop if no new results appeared for 3 consecutive cycles
-      if (stableCount >= 3) {
-        break;
-      }
-    }
+    const waitMs = delayMinMs + Math.random() * (delayMaxMs - delayMinMs);
+    await sleepInterruptibly(waitMs, shouldStop);
+  }
 
-  }, selector);
+  return { missing: false, scrolls, stableCount };
 };

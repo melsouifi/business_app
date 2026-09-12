@@ -11,7 +11,7 @@
         <form @submit.prevent="handleSubmit">
             <!-- Search input -->
             <div class="mb-5">
-                <input v-model="search" type="text" id="search" placeholder="Search"
+                <input v-model="search" type="text" id="search" placeholder="Search" @change="syncLocationIntoSearch"
                     class="w-96 border border-gray-300 rounded-md px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-400 mb-2" />
             </div>
 
@@ -131,7 +131,7 @@
                 <div class="mt-3">
                     <button type="submit" id="submit-btn"
                         class="bg-blue-500 text-white px-4 py-2 rounded-lg hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
-                        :disabled="loading || !search.trim()">
+                        :disabled="loading || !searchTermForSubmit">
                         {{ loading ? "Running..." : "Start" }}
                     </button>
                 </div>
@@ -199,6 +199,7 @@ const selectedCities = ref([]);
 const selectAllCities = ref(false);
 const selectAllStates = ref(false);
 const citySearch = ref("");
+const locationAddedToSearch = ref("");
 const loading = ref(false);
 const expectedTime = ref("");
 const progress = ref("Scraping Progress:0");
@@ -230,6 +231,27 @@ const filteredCities = computed(() => {
     );
 });
 
+const selectedLocationForSearch = computed(() => {
+    const countryName = selectedCountry.value?.countryName || "";
+    if (!searchByCountry.value || !countryName) return "";
+
+    if (selectedCities.value.length === 1) {
+        const cityName = selectedCities.value[0];
+        const stateName = selectedStates.value.find((state) =>
+            Array.isArray(state.cities) && state.cities.includes(cityName)
+        )?.stateName || "";
+        return formatLocationText(cityName, stateName, countryName);
+    }
+
+    if (selectedStates.value.length === 1) {
+        return formatLocationText("", selectedStates.value[0].stateName, countryName);
+    }
+
+    return countryName;
+});
+
+const searchTermForSubmit = computed(() => stripLocationFromSearch(search.value));
+
 const toggleAllStates = () => {
     if (selectAllStates.value) {
         selectedStates.value = [...availableStates.value];
@@ -245,6 +267,38 @@ const toggleAllCities = () => {
         selectedCities.value = [];
     }
 };
+
+function formatLocationText(cityName = "", stateName = "", countryName = "") {
+    const seen = new Set();
+    return [cityName, stateName, countryName]
+        .map((value) => String(value || "").trim().replace(/\s+/g, " "))
+        .filter((value) => {
+            if (!value) return false;
+            const key = value.toLowerCase();
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+        })
+        .join(", ");
+}
+
+function stripLocationFromSearch(value, location = locationAddedToSearch.value) {
+    const current = String(value || "").trim();
+    const suffix = ` in ${location}`;
+    if (!location || !current.toLowerCase().endsWith(suffix.toLowerCase())) {
+        return current;
+    }
+    return current.slice(0, -suffix.length).trim();
+}
+
+function syncLocationIntoSearch() {
+    const location = selectedLocationForSearch.value;
+    const baseSearch = stripLocationFromSearch(search.value);
+
+    locationAddedToSearch.value = location;
+    if (!baseSearch) return;
+    search.value = location ? `${baseSearch} in ${location}` : baseSearch;
+}
 
 const submitStates = () => {
     selectedCities.value = [];
@@ -272,7 +326,7 @@ function stopTimer() {
 function stopScraping() {
     window.electronAPI.stopScraping();
     isScraping.value = false;
-    stopTimer();
+    progress.value = "Stopping scraper...";
 }
 
 function viewCurrentData() {
@@ -294,10 +348,25 @@ onMounted(() => {
     document.addEventListener("click", handleClickOutside);
     if (window.electronAPI?.onScrapingProgress) {
         window.electronAPI.onScrapingProgress((progressData) => {
-            progress.value = `Scraping Progress: ${progressData.dataCollected || 0}`;
-            if (progressData.dataCollected) partialResultsLength.value = progressData.dataCollected;
+            progress.value = formatScrapingProgress(progressData);
+            if (typeof progressData.dataCollected === "number") {
+                partialResultsLength.value = progressData.dataCollected;
+            }
         });
     }
+});
+
+watch(selectedCountry, () => {
+    selectedStates.value = [];
+    selectedCities.value = [];
+    selectAllCities.value = false;
+    selectAllStates.value = false;
+    dropdownOpen.value = false;
+    citySearch.value = "";
+});
+
+watch(selectedLocationForSearch, () => {
+    syncLocationIntoSearch();
 });
 
 onBeforeUnmount(() => {
@@ -352,10 +421,13 @@ async function saveScrapingSessionToFirestore(payload) {
 
 // ✅ Main submit handler
 const handleSubmit = async () => {
-    if (!search.value.trim()) return;
-    stopScraping();
+    syncLocationIntoSearch();
+    const searchTerm = searchTermForSubmit.value;
+    if (!searchTerm) return;
+    if (loading.value || isScraping.value) return;
     loading.value = true;
     isScraping.value = true;
+    progress.value = "Starting scraper...";
     startTimer();
 
     const totalCities = selectedCities.value.length;
@@ -365,7 +437,7 @@ const handleSubmit = async () => {
     expectedTime.value = formatMinutes(Math.round(totalMinutes));
 
     const payload = {
-        search: search.value,
+        search: searchTerm,
         displayWindow: displayWindow.value,
         lang_eng: lang_eng.value,
         country: {},
@@ -397,12 +469,33 @@ const handleSubmit = async () => {
 
     window.electronAPI.onScrapingResult((res) => {
         loading.value = false;
+        isScraping.value = false;
         stopTimer();
-        if (res.success) {
+        if (res.success || res.partialResults) {
             router.push({ name: "Results", state: { results: res.results, time: res.time } });
+        } else if (res.error) {
+            progress.value = res.error;
         }
     });
 };
+
+function formatScrapingProgress(progressData = {}) {
+    const phase = progressData.phase || progressData.message || "Scraping";
+    const parts = [];
+
+    if (progressData.searchesTotal) {
+        parts.push(`Search pages ${progressData.searchesDone || 0}/${progressData.searchesTotal}`);
+    }
+    if (progressData.listsTotal) {
+        parts.push(`Lists ${progressData.listsDone || 0}/${progressData.listsTotal}`);
+    }
+    if (progressData.detailsTotal) {
+        parts.push(`Details ${progressData.detailsDone || 0}/${progressData.detailsTotal}`);
+    }
+    parts.push(`Results ${progressData.dataCollected || 0}`);
+
+    return `${phase}: ${parts.join(" | ")}`;
+}
 </script>
 
 
