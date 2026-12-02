@@ -27,6 +27,7 @@ const BLOCKED_PAGE_SEGMENTS = new Set([
   "plugins",
   "policies",
   "privacy",
+  "profile",
   "public",
   "recover",
   "reel",

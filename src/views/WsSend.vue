@@ -35,10 +35,10 @@
             <h1 class="text-3xl font-extrabold mb-8 text-center text-gray-800">WhatsApp Bulk Sender</h1>
 
             <!-- Results Summary Card -->
-            <div v-if="campaignResult" class="mb-6 rounded-xl border-2 border-green-300 bg-green-50 p-5">
+            <div v-if="campaignResult" class="mb-6 rounded-xl border-2 p-5" :class="campaignResultCardClass">
                 <div class="flex items-center justify-between mb-3">
-                    <h3 class="text-lg font-bold text-green-800">
-                        <i class="fas fa-chart-bar mr-2"></i> Campaign Results
+                    <h3 class="text-lg font-bold" :class="campaignResultTitleClass">
+                        <i class="fas mr-2" :class="campaignResultIconClass"></i> {{ campaignResultTitle }}
                     </h3>
                     <button @click="campaignResult = null" class="text-gray-400 hover:text-gray-600 text-xs">
                         <i class="fas fa-times"></i> Dismiss
@@ -60,7 +60,8 @@
                 </div>
                 <!-- Save Results Button -->
                 <button @click="saveResultsAsExcel"
-                    class="w-full py-2 bg-green-600 hover:bg-green-700 text-white font-semibold rounded-lg text-sm transition flex items-center justify-center gap-2">
+                    class="w-full py-2 text-white font-semibold rounded-lg text-sm transition flex items-center justify-center gap-2"
+                    :class="campaignResultSaveButtonClass">
                     <i class="fas fa-file-excel"></i> Save Results as Excel
                 </button>
             </div>
@@ -161,9 +162,53 @@
                         </button>
                     </div>
 
-                    <div v-if="previousChatsError" class="mt-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                    <div v-if="previousChats.length" class="mt-4 bg-gray-50 border border-gray-200 rounded-xl p-4">
+                        <div class="flex items-center justify-between gap-3 flex-wrap mb-3">
+                            <p class="text-xs font-bold text-gray-600 uppercase tracking-wide">Select Previous Chat Range</p>
+                            <span class="text-[11px] text-gray-400">{{ previousChatRangeTotal }} visible chats</span>
+                        </div>
+                        <div class="flex flex-col gap-3 md:flex-row md:items-end">
+                            <div class="flex-1">
+                                <label class="block text-xs text-gray-500 mb-1">From #</label>
+                                <input type="number" v-model.number="previousChatRangeStart" :min="1" :max="previousChatRangeMax"
+                                    class="w-full border border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-green-300 focus:outline-none"
+                                    :disabled="loading || !previousChatRangeTotal" />
+                            </div>
+                            <div class="flex-1">
+                                <label class="block text-xs text-gray-500 mb-1">To #</label>
+                                <input type="number" v-model.number="previousChatRangeEnd" :min="1" :max="previousChatRangeMax"
+                                    class="w-full border border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-green-300 focus:outline-none"
+                                    :disabled="loading || !previousChatRangeTotal" />
+                            </div>
+                            <div class="flex-1 bg-blue-50 border border-blue-200 rounded-lg p-2 text-center">
+                                <p class="text-xs text-blue-500 font-semibold">Will Select</p>
+                                <p class="text-lg font-bold text-blue-700">{{ previousChatRangeSendableCount }}</p>
+                                <p class="text-xs text-blue-400">chats</p>
+                            </div>
+                            <button @click="selectPreviousChatRange"
+                                class="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg text-sm font-semibold transition disabled:opacity-50"
+                                :disabled="loading || !previousChatRangeSendableCount">
+                                Select Range
+                            </button>
+                        </div>
+                    </div>
+
+                    <div v-if="previousChatsError" class="mt-4 flex flex-col gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 md:flex-row md:items-start md:justify-between">
+                        <div class="flex min-w-0 items-start gap-2">
                         <i class="fas fa-exclamation-circle mt-0.5 shrink-0"></i>
-                        <span>{{ previousChatsError }}</span>
+                            <span>{{ previousChatsError }}</span>
+                        </div>
+                        <div class="flex shrink-0 items-center gap-2">
+                            <button @click="loadPreviousChats"
+                                class="rounded-md border border-red-200 bg-white px-3 py-1 text-xs font-bold text-red-700 transition hover:bg-red-100 disabled:opacity-50"
+                                :disabled="loading || previousChatsLoading">
+                                Retry
+                            </button>
+                            <button @click="openWhatsAppWeb"
+                                class="rounded-md border border-red-200 bg-white px-3 py-1 text-xs font-bold text-red-700 transition hover:bg-red-100">
+                                Open WhatsApp Web
+                            </button>
+                        </div>
                     </div>
 
                     <div v-if="previousChatsLoading" class="mt-4 border border-gray-200 rounded-xl p-5 text-center text-sm text-gray-500">
@@ -172,8 +217,8 @@
                     </div>
 
                     <div v-else-if="previousChats.length" class="mt-4 border border-gray-200 rounded-xl overflow-hidden">
-                        <div class="hidden md:grid grid-cols-[2.2rem_minmax(0,1.6fr)_7rem_minmax(0,1fr)_8rem] gap-3 px-4 py-2 bg-gray-50 border-b border-gray-200 text-xs font-bold text-gray-500 uppercase tracking-wide">
-                            <span></span>
+                        <div class="hidden md:grid grid-cols-[4.5rem_minmax(0,1.6fr)_7rem_minmax(0,1fr)_8rem] gap-3 px-4 py-2 bg-gray-50 border-b border-gray-200 text-xs font-bold text-gray-500 uppercase tracking-wide">
+                            <span>#</span>
                             <span>Chat</span>
                             <span>Type</span>
                             <span>Last Message</span>
@@ -181,14 +226,17 @@
                         </div>
 
                         <div v-if="filteredPreviousChats.length" class="max-h-72 overflow-y-auto divide-y divide-gray-100">
-                            <label v-for="chat in filteredPreviousChats" :key="chat.id"
-                                class="grid md:grid-cols-[2.2rem_minmax(0,1.6fr)_7rem_minmax(0,1fr)_8rem] gap-3 px-4 py-3 text-sm items-start transition"
+                            <label v-for="(chat, idx) in filteredPreviousChats" :key="chat.id"
+                                class="grid md:grid-cols-[4.5rem_minmax(0,1.6fr)_7rem_minmax(0,1fr)_8rem] gap-3 px-4 py-3 text-sm items-start transition"
                                 :class="chat.sendable ? 'hover:bg-green-50 cursor-pointer' : 'bg-gray-50 text-gray-400'">
-                                <input type="checkbox"
-                                    class="mt-1 accent-green-600"
-                                    :checked="isPreviousChatSelected(chat.id)"
-                                    :disabled="!chat.sendable || loading"
-                                    @change="togglePreviousChat(chat)" />
+                                <div class="flex items-center gap-2">
+                                    <input type="checkbox"
+                                        class="accent-green-600"
+                                        :checked="isPreviousChatSelected(chat.id)"
+                                        :disabled="!chat.sendable || loading"
+                                        @change="togglePreviousChat(chat)" />
+                                    <span class="font-mono text-xs text-gray-400">{{ idx + 1 }}</span>
+                                </div>
                                 <div class="min-w-0">
                                     <div class="font-semibold text-gray-800 truncate" :title="chat.name">{{ chat.name }}</div>
                                     <div class="text-xs text-gray-400 font-mono truncate" :title="chat.phone || chat.id">
@@ -359,6 +407,46 @@
                     placeholder="Type your message here..." :disabled="loading"></textarea>
             </div>
 
+            <!-- Sending Time -->
+            <div class="rounded-xl border border-gray-200 shadow-sm bg-white overflow-hidden mb-6">
+                <div class="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
+                    <span class="font-semibold text-gray-700 text-lg">Sending Time</span>
+                    <i class="fas fa-clock text-emerald-500 text-xl"></i>
+                </div>
+                <div class="p-6">
+                    <div class="grid gap-4 md:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)]">
+                        <div>
+                            <label class="block text-xs text-gray-500 mb-1">Start At</label>
+                            <div class="flex gap-2">
+                                <input v-model="sendAtLocal" type="datetime-local" :min="minimumScheduleDateTime"
+                                    class="w-full border border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-green-300 focus:outline-none"
+                                    :disabled="loading" />
+                                <button v-if="sendAtLocal" type="button" @click="sendAtLocal = ''"
+                                    class="px-3 rounded-lg border border-gray-200 text-xs font-bold text-gray-500 hover:bg-gray-50"
+                                    :disabled="loading">
+                                    Now
+                                </button>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-xs text-gray-500 mb-1">Min Delay (sec)</label>
+                            <input v-model.number="delayMinSeconds" type="number" min="0" max="86400" step="1"
+                                class="w-full border border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-green-300 focus:outline-none"
+                                :disabled="loading" />
+                        </div>
+                        <div>
+                            <label class="block text-xs text-gray-500 mb-1">Max Delay (sec)</label>
+                            <input v-model.number="delayMaxSeconds" type="number" min="0" max="86400" step="1"
+                                class="w-full border border-gray-300 rounded-lg p-2 text-sm focus:ring-2 focus:ring-green-300 focus:outline-none"
+                                :disabled="loading" />
+                        </div>
+                    </div>
+                    <p class="text-[11px] mt-3 font-semibold" :class="sendTimingWarning ? 'text-amber-600' : 'text-gray-500'">
+                        {{ sendTimingSummary }}
+                    </p>
+                </div>
+            </div>
+
             <!-- Logs -->
             <div v-if="logs.length" class="mb-6">
                 <h3 class="text-lg font-bold mb-3 text-gray-700">Transmission Logs</h3>
@@ -387,8 +475,9 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from "vue";
+import { ref, computed, onMounted, watch } from "vue";
 import * as XLSX from "xlsx";
+import { canUseFeature, getTrialContext, showLimitReached } from "../services/trialUsageService";
 
 /* STATE */
 const manualPhoneInput = ref("");
@@ -406,12 +495,17 @@ const currentStatus = ref("Ready");
 const logs = ref([]);
 const fileInput = ref(null);
 const mediaFiles = ref([]);
+const sendAtLocal = ref("");
+const delayMinSeconds = ref(10);
+const delayMaxSeconds = ref(20);
 const campaignResult = ref(null);
 const previousChats = ref([]);
 const previousChatsLoading = ref(false);
 const previousChatsSearch = ref("");
 const previousChatsFilter = ref("all");
 const selectedChatIds = ref(new Set());
+const previousChatRangeStart = ref(1);
+const previousChatRangeEnd = ref(1);
 const previousChatsLoadedAt = ref(null);
 const previousChatsError = ref("");
 const startRow = ref(1);
@@ -424,6 +518,76 @@ const UNNAMED_LIST_LABEL = "Broadcast lists";
 const originalWorkbookData = ref(null);
 
 /* COMPUTED */
+const campaignResultTone = computed(() => {
+    if (!campaignResult.value) return "success";
+    const sent = Number(campaignResult.value.sent || 0);
+    const failed = Number(campaignResult.value.failed || 0);
+    if (failed > 0 && sent === 0) return "failed";
+    if (failed > 0) return "partial";
+    return "success";
+});
+
+const campaignResultTitle = computed(() => {
+    if (campaignResultTone.value === "failed") return "Campaign Failed";
+    if (campaignResultTone.value === "partial") return "Campaign Partially Sent";
+    return "Campaign Sent";
+});
+
+const campaignResultCardClass = computed(() => {
+    if (campaignResultTone.value === "failed") return "border-red-300 bg-red-50";
+    if (campaignResultTone.value === "partial") return "border-amber-300 bg-amber-50";
+    return "border-green-300 bg-green-50";
+});
+
+const campaignResultTitleClass = computed(() => {
+    if (campaignResultTone.value === "failed") return "text-red-800";
+    if (campaignResultTone.value === "partial") return "text-amber-800";
+    return "text-green-800";
+});
+
+const campaignResultIconClass = computed(() => {
+    if (campaignResultTone.value === "failed") return "fa-exclamation-circle";
+    if (campaignResultTone.value === "partial") return "fa-exclamation-triangle";
+    return "fa-chart-bar";
+});
+
+const campaignResultSaveButtonClass = computed(() => {
+    if (campaignResultTone.value === "failed") return "bg-red-600 hover:bg-red-700";
+    if (campaignResultTone.value === "partial") return "bg-amber-600 hover:bg-amber-700";
+    return "bg-green-600 hover:bg-green-700";
+});
+
+const minimumScheduleDateTime = computed(() => formatDateTimeLocal(new Date(Date.now() + 60000)));
+
+const sendTimingWarning = computed(() => {
+    const raw = String(sendAtLocal.value || "").trim();
+    if (!raw) return false;
+    const scheduleDate = scheduleDateFromInput(raw);
+    return !scheduleDate || scheduleDate.getTime() <= Date.now();
+});
+
+const sendTimingSummary = computed(() => {
+    const delayRange = normalizedDelayRange();
+    const delayText = delayRange.min === delayRange.max
+        ? `${delayRange.min}s`
+        : `${delayRange.min}-${delayRange.max}s`;
+    const rawSchedule = String(sendAtLocal.value || "").trim();
+    const scheduleDate = scheduleDateFromInput(rawSchedule);
+
+    if (rawSchedule && !scheduleDate) {
+        return "Choose a valid start time.";
+    }
+
+    if (scheduleDate) {
+        if (scheduleDate.getTime() <= Date.now()) {
+            return "Scheduled time has passed. Clear it to send now or choose a future time.";
+        }
+        return `Scheduled for ${formatScheduleDisplay(scheduleDate)}. Delay between messages: ${delayText}.`;
+    }
+
+    return `Starts immediately. Delay between messages: ${delayText}.`;
+});
+
 const selectedCount = computed(() => {
     const s = Math.max(1, startRow.value);
     const e = Math.min(allRows.value.length, endRow.value);
@@ -431,10 +595,10 @@ const selectedCount = computed(() => {
 });
 
 const previousChatCounts = computed(() => {
-    const counts = { all: previousChats.value.length, direct: 0, group: 0, other: 0 };
+    const counts = { all: previousChats.value.length, direct: 0, group: 0, list: 0, other: 0 };
     previousChats.value.forEach((chat) => {
         const key = chat.type || "other";
-        if (key === "direct" || key === "group" || key === "other") {
+        if (key === "direct" || key === "group" || key === "list" || key === "other") {
             counts[key] = (counts[key] || 0) + 1;
         }
     });
@@ -458,6 +622,7 @@ const previousChatFilters = computed(() => [
     { value: "all", label: "All Chats", count: previousChatCounts.value.all },
     { value: "direct", label: "Chats", count: previousChatCounts.value.direct },
     { value: "group", label: "Groups", count: previousChatCounts.value.group },
+    { value: "list", label: "Lists", count: previousChatCounts.value.list },
     { value: "other", label: "Other", count: previousChatCounts.value.other },
     ...namedPreviousChatLists.value.map((list) => ({
         value: listFilterValue(list.name),
@@ -478,6 +643,25 @@ const filteredPreviousChats = computed(() => {
             .some((value) => String(value || "").toLowerCase().includes(search));
     });
 });
+
+const previousChatRangeTotal = computed(() => filteredPreviousChats.value.length);
+const previousChatRangeMax = computed(() => Math.max(1, previousChatRangeTotal.value));
+
+const previousChatRangeSelection = computed(() => {
+    const total = previousChatRangeTotal.value;
+    if (!total) return { start: 0, end: 0, chats: [] };
+
+    const start = Math.min(normalizeRangeNumber(previousChatRangeStart.value, 1), total);
+    const end = Math.min(normalizeRangeNumber(previousChatRangeEnd.value, total), total);
+    if (start > end) return { start, end, chats: [] };
+
+    const chats = filteredPreviousChats.value
+        .slice(start - 1, end)
+        .filter((chat) => chat?.sendable);
+    return { start, end, chats };
+});
+
+const previousChatRangeSendableCount = computed(() => previousChatRangeSelection.value.chats.length);
 
 const selectedPreviousChats = computed(() => {
     return previousChats.value.filter((chat) => selectedChatIds.value.has(chat.id) && chat.sendable);
@@ -513,12 +697,35 @@ function isInRange(idx) {
     return idx >= startRow.value - 1 && idx <= endRow.value - 1;
 }
 
+function normalizeRangeNumber(value, fallback = 1) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return fallback;
+    return Math.max(1, Math.floor(number));
+}
+
+function resetPreviousChatRange() {
+    previousChatRangeStart.value = 1;
+    previousChatRangeEnd.value = previousChatRangeMax.value;
+}
+
+function clampPreviousChatRange() {
+    const total = previousChatRangeTotal.value;
+    if (!total) {
+        previousChatRangeStart.value = 1;
+        previousChatRangeEnd.value = 1;
+        return;
+    }
+    previousChatRangeStart.value = Math.min(normalizeRangeNumber(previousChatRangeStart.value, 1), total);
+    previousChatRangeEnd.value = Math.min(normalizeRangeNumber(previousChatRangeEnd.value, total), total);
+}
+
 function updatePreviousChats(chats) {
     previousChats.value = Array.isArray(chats) ? chats : [];
     previousChatsLoadedAt.value = previousChats.value.length ? new Date() : null;
     previousChatsError.value = "";
     const loadedIds = new Set(previousChats.value.map((chat) => chat.id));
     selectedChatIds.value = new Set([...selectedChatIds.value].filter((id) => loadedIds.has(id)));
+    resetPreviousChatRange();
 }
 
 function isListedChat(chat) {
@@ -577,6 +784,73 @@ function formatChatTimestamp(timestamp) {
 function timestampForFile() {
     const now = new Date();
     return `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}_${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
+}
+
+function openWhatsAppWeb() {
+    if (window.electronAPI?.openExternal) {
+        window.electronAPI.openExternal("https://web.whatsapp.com/");
+    }
+}
+
+function pad2(value) {
+    return String(value).padStart(2, "0");
+}
+
+function formatDateTimeLocal(date) {
+    if (!(date instanceof Date) || !Number.isFinite(date.getTime())) return "";
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+function scheduleDateFromInput(value = sendAtLocal.value) {
+    const raw = String(value || "").trim();
+    if (!raw) return null;
+    const date = new Date(raw);
+    return Number.isFinite(date.getTime()) ? date : null;
+}
+
+function formatScheduleDisplay(date) {
+    return date.toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+    });
+}
+
+function normalizeDelaySeconds(value, fallback) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return fallback;
+    return Math.min(86400, Math.max(0, Math.floor(number)));
+}
+
+function normalizedDelayRange() {
+    const min = normalizeDelaySeconds(delayMinSeconds.value, 10);
+    const max = Math.max(min, normalizeDelaySeconds(delayMaxSeconds.value, 20));
+    return { min, max };
+}
+
+function plainText(value) {
+    return String(value || "").trim();
+}
+
+function plainTextArray(values) {
+    const entries = Array.isArray(values) ? values : (values ? [values] : []);
+    return [...new Set(entries.map(plainText).filter(Boolean))];
+}
+
+function previousChatTargetForIpc(chat) {
+    const id = plainText(chat?.id);
+    const chatIds = plainTextArray(chat?.chatIds);
+    const aliasChatIds = plainTextArray(chat?.aliasChatIds);
+    const sendableIds = chatIds.length ? chatIds : (aliasChatIds.length ? aliasChatIds : (id ? [id] : []));
+
+    return {
+        id: id || sendableIds[0] || "",
+        chatIds: sendableIds,
+        name: plainText(chat?.name),
+        phone: plainText(chat?.phone),
+        type: plainText(chat?.type),
+    };
 }
 
 function isPreviousChatSelected(chatId) {
@@ -654,6 +928,29 @@ function clearPreviousChatSelection() {
     selectedChatIds.value = new Set();
 }
 
+function selectPreviousChatRange() {
+    const total = previousChatRangeTotal.value;
+    if (!total) return;
+
+    const start = Math.min(normalizeRangeNumber(previousChatRangeStart.value, 1), total);
+    const end = Math.min(normalizeRangeNumber(previousChatRangeEnd.value, total), total);
+    previousChatRangeStart.value = start;
+    previousChatRangeEnd.value = end;
+
+    if (start > end) {
+        alert("From # must be less than or equal to To #.");
+        return;
+    }
+
+    const chats = filteredPreviousChats.value.slice(start - 1, end).filter((chat) => chat?.sendable);
+    if (!chats.length) {
+        alert("No sendable previous chats in this range.");
+        return;
+    }
+
+    selectedChatIds.value = new Set(chats.map((chat) => chat.id));
+}
+
 async function loadPreviousChats() {
     if (!window.electronAPI?.whatsappLoadChats) {
         alert("WhatsApp chat loading is not available in this build.");
@@ -666,7 +963,7 @@ async function loadPreviousChats() {
     currentStatus.value = isWhatsAppReady.value ? "Refreshing WhatsApp chats..." : "Starting WhatsApp Browser...";
 
     try {
-        const result = await window.electronAPI.whatsappLoadChats({ limit: 1000 });
+        const result = await window.electronAPI.whatsappLoadChats({ limit: 5000 });
         if (result?.success) {
             updatePreviousChats(result.chats);
             qrCode.value = null;
@@ -674,10 +971,12 @@ async function loadPreviousChats() {
             currentStatus.value = `Loaded ${previousChats.value.length} previous chats.`;
         } else {
             previousChatsError.value = result?.error || "Could not load previous chats.";
+            if (!previousChats.value.length) isWhatsAppReady.value = false;
             currentStatus.value = previousChatsError.value;
         }
     } catch (err) {
         previousChatsError.value = err?.message || "Could not load previous chats.";
+        if (!previousChats.value.length) isWhatsAppReady.value = false;
         currentStatus.value = previousChatsError.value;
     } finally {
         previousChatsLoading.value = false;
@@ -807,10 +1106,15 @@ function resetInputState() {
     mediaFiles.value = [];
     logs.value = [];
     campaignResult.value = null;
+    sendAtLocal.value = "";
+    delayMinSeconds.value = 10;
+    delayMaxSeconds.value = 20;
     previousChats.value = [];
     previousChatsSearch.value = "";
     previousChatsFilter.value = "all";
     selectedChatIds.value = new Set();
+    previousChatRangeStart.value = 1;
+    previousChatRangeEnd.value = 1;
     previousChatsLoadedAt.value = null;
     previousChatsError.value = "";
     originalWorkbookData.value = null;
@@ -866,6 +1170,8 @@ function saveResultsAsExcel() {
 
 /* START */
 async function startProcess() {
+    if (loading.value) return;
+
     if (allRows.value.length > 0 && startRow.value > endRow.value) {
         alert("Start Row must be less than or equal to End Row.");
         return;
@@ -878,10 +1184,36 @@ async function startProcess() {
     processedCount.value = 0;
 
     const mediaPaths = mediaFiles.value.map(file => file.path).filter(Boolean);
+    const delayRange = normalizedDelayRange();
+    delayMinSeconds.value = delayRange.min;
+    delayMaxSeconds.value = delayRange.max;
+    const rawSchedule = String(sendAtLocal.value || "").trim();
+    const scheduleDate = scheduleDateFromInput(rawSchedule);
+
+    if (rawSchedule && !scheduleDate) {
+        loading.value = false;
+        currentStatus.value = "Ready";
+        alert("Please choose a valid sending time.");
+        return;
+    }
+
+    if (scheduleDate && scheduleDate.getTime() <= Date.now() + 5000) {
+        loading.value = false;
+        currentStatus.value = "Ready";
+        alert("Choose a future sending time, or clear Start At to send now.");
+        return;
+    }
 
     if (mediaFiles.value.length !== mediaPaths.length) {
         loading.value = false;
         alert("Could not resolve one or more media file paths.");
+        return;
+    }
+
+    if (!messageBody.value.trim() && mediaPaths.length === 0) {
+        loading.value = false;
+        currentStatus.value = "Ready";
+        alert("Type a message or attach at least one file before sending.");
         return;
     }
 
@@ -895,13 +1227,10 @@ async function startProcess() {
     const manualNumbers = manualPhoneInput.value
         .split("\n").map(n => n.replace(/\D/g, '')).filter(n => n.length > 5);
 
-    const finalNumbers = [...new Set([...manualNumbers, ...excelNumbers])];
-    const selectedChatTargets = selectedPreviousChats.value.map((chat) => ({
-        id: chat.id,
-        name: chat.name,
-        phone: chat.phone,
-        type: chat.type,
-    }));
+    let finalNumbers = [...new Set([...manualNumbers, ...excelNumbers])];
+    let selectedChatTargets = selectedPreviousChats.value
+        .map(previousChatTargetForIpc)
+        .filter((chat) => chat.id && chat.chatIds.length);
 
     if (finalNumbers.length === 0 && selectedChatTargets.length === 0) {
         loading.value = false;
@@ -909,23 +1238,74 @@ async function startProcess() {
         return;
     }
 
+    const requestedCount = finalNumbers.length + selectedChatTargets.length;
+    let allowance;
+    try {
+        allowance = await canUseFeature("whatsappMessagesToday", requestedCount);
+    } catch (err) {
+        loading.value = false;
+        currentStatus.value = err?.message || "Could not check WhatsApp trial usage.";
+        alert(currentStatus.value);
+        return;
+    }
+    if (!allowance.ok) {
+        loading.value = false;
+        await showLimitReached("whatsappMessagesToday");
+        return;
+    }
+    if (allowance.allowed < requestedCount) {
+        const combined = [
+            ...finalNumbers.map((number) => ({ kind: "number", value: number })),
+            ...selectedChatTargets.map((chat) => ({ kind: "chat", value: chat })),
+        ].slice(0, allowance.allowed);
+        finalNumbers = combined.filter((item) => item.kind === "number").map((item) => item.value);
+        selectedChatTargets = combined.filter((item) => item.kind === "chat").map((item) => item.value);
+    }
+
     totalTargetCount.value = finalNumbers.length + selectedChatTargets.length;
 
     if (window.electronAPI) {
-        window.electronAPI.startWhatsApp({
+        let trialContext = {};
+        try {
+            trialContext = await getTrialContext();
+        } catch (err) {
+            loading.value = false;
+            currentStatus.value = err?.message || "Could not verify the current account.";
+            alert(currentStatus.value);
+            return;
+        }
+
+        const payload = {
             numbers: finalNumbers,
             chatTargets: selectedChatTargets,
             message: messageBody.value,
             mediaPaths,
+            sendAt: scheduleDate ? scheduleDate.toISOString() : "",
             keepSession: isWhatsAppReady.value || selectedChatTargets.length > 0,
-            delayMin: 10000,
-            delayMax: 20000,
-        });
+            delayMin: delayRange.min * 1000,
+            delayMax: delayRange.max * 1000,
+            trialContext,
+        };
+
+        try {
+            currentStatus.value = scheduleDate
+                ? `Scheduled for ${formatScheduleDisplay(scheduleDate)}`
+                : "Starting WhatsApp Browser...";
+            window.electronAPI.startWhatsApp(payload);
+        } catch (err) {
+            loading.value = false;
+            currentStatus.value = err?.message || "Could not start WhatsApp sender.";
+            alert(currentStatus.value);
+        }
     } else {
         loading.value = false;
         alert("Electron API not found.");
     }
 }
+
+watch(previousChatRangeTotal, () => {
+    clampPreviousChatRange();
+});
 
 /* IPC LISTENERS */
 onMounted(() => {
@@ -940,6 +1320,11 @@ onMounted(() => {
 
     window.electronAPI.onWhatsAppLoading?.((data = {}) => {
         if (qrCode.value) return;
+        const message = String(data.message || "").trim();
+        if (message && !/^WhatsApp$/i.test(message)) {
+            currentStatus.value = message;
+            return;
+        }
         const percent = Number.isFinite(data.percent) ? `${data.percent}%` : "";
         currentStatus.value = percent ? `Loading WhatsApp ${percent}` : "Loading WhatsApp...";
     });
@@ -949,6 +1334,13 @@ onMounted(() => {
     });
 
     window.electronAPI.onProgressUpdate((event, data) => {
+        if (data.mode === "scheduled") {
+            loading.value = true;
+            processedCount.value = Number(data.count || 0);
+            const message = String(data.message || "").trim();
+            currentStatus.value = message || "Waiting for scheduled sending time...";
+            return;
+        }
         if (data.currentPhone === 'Connected') {
             isWhatsAppReady.value = true;
             qrCode.value = null;
@@ -976,7 +1368,7 @@ onMounted(() => {
         qrCode.value = null;
         isWhatsAppReady.value = false;
         if (wasLoadingChats) previousChatsError.value = message;
-        currentStatus.value = "Error";
+        currentStatus.value = message;
         alert("WhatsApp Error: " + message);
     });
 

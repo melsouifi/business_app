@@ -64,7 +64,15 @@ async function launchBrowser({ headless }) {
 // Concurrency limit
 const MAX_CONCURRENT_BROWSERS = 5;
 
-module.exports = getAllEmailsAndSocialLinks = async (rows) => {
+async function takeEmailAllowance(options, count) {
+  const requested = Math.max(0, Math.floor(Number(count || 0)));
+  if (!requested) return 0;
+  if (!options?.emailLimiter || typeof options.emailLimiter.take !== "function") return requested;
+  const reservation = await options.emailLimiter.take(requested, { allowPartial: true });
+  return Math.max(0, Math.floor(Number(reservation?.amount || 0)));
+}
+
+module.exports = getAllEmailsAndSocialLinks = async (rows, options = {}) => {
   
   const data = rows.map(r => ({ ...r })); // clone rows
 
@@ -89,13 +97,14 @@ module.exports = getAllEmailsAndSocialLinks = async (rows) => {
 
       // Ensure unique emails across email 1, email 2, email 3
       const uniqueEmails = [...new Set(emails)];
+      const allowedEmailCount = await takeEmailAllowance(options, Math.min(3, uniqueEmails.length));
 
       delete data[currentIndex].email1;
       delete data[currentIndex].email2;
       delete data[currentIndex].email3;
-      data[currentIndex]["email 1"] = uniqueEmails[0] || "";
-      data[currentIndex]["email 2"] = uniqueEmails[1] || "";
-      data[currentIndex]["email 3"] = uniqueEmails[2] || "";
+      data[currentIndex]["email 1"] = uniqueEmails[0] && allowedEmailCount >= 1 ? uniqueEmails[0] : "";
+      data[currentIndex]["email 2"] = uniqueEmails[1] && allowedEmailCount >= 2 ? uniqueEmails[1] : "";
+      data[currentIndex]["email 3"] = uniqueEmails[2] && allowedEmailCount >= 3 ? uniqueEmails[2] : "";
 
       // Flatten socials
       data[currentIndex].Facebook = socialLinks.Facebook?.[0] || "";
@@ -106,6 +115,7 @@ module.exports = getAllEmailsAndSocialLinks = async (rows) => {
 
       console.log(`✅ Finished: ${website}`);
     } catch (e) {
+      if (e?.code === "TRIAL_LIMIT_REACHED") throw e;
       console.error(`❌ Error scraping ${website}:`, e.message);
     } finally {
       await browser.close();

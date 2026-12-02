@@ -1,8 +1,7 @@
 const selectors = require("./selectors");
-const autoScroll = require("../helpers/autoScroll");
 const { dedupePlaceRows, hasUsefulPlaceData, uniqueMapUrls } = require("../helpers/placeDedupe");
 const { configureLeanPage, scrapePlaceDetails } = require("./placeDetails");
-const { readMapResultUrls } = require("./mapsDom");
+const { collectMapResultUrls } = require("./mapsResultCollector");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -30,10 +29,6 @@ async function sleepInterruptibly(ms, shouldStop) {
     throwIfStopped(shouldStop);
     await sleep(Math.min(250, deadline - Date.now()));
   }
-}
-
-async function readResultUrls(page) {
-  return readMapResultUrls(page, selectors);
 }
 
 async function scrapeDetails(browser, urls, options = {}) {
@@ -135,17 +130,21 @@ module.exports = async (page, searchQuery, options = {}) => {
   ]);
 
   await sleepInterruptibly(500, shouldStop);
-  await autoScroll(page, selectors.resultsBox, {
-    maxScrolls: options.maxScrolls || 45,
-    stableLimit: options.stableLimit || 3,
-    delayMinMs: options.scrollDelayMinMs,
-    delayMaxMs: options.scrollDelayMaxMs,
+  const collected = await collectMapResultUrls(page, {
+    timeoutMs: options.resultsTimeoutMs || searchTimeout,
+    maxScrolls: options.maxScrolls || 160,
+    stableLimit: options.stableLimit || 8,
+    scrollDelayMinMs: options.scrollDelayMinMs,
+    scrollDelayMaxMs: options.scrollDelayMaxMs,
+    initialWaitMs: options.initialWaitMs,
+    finalWaitMs: options.finalWaitMs,
     shouldStop,
+    onScroll: options.onScroll,
   });
 
   throwIfStopped(shouldStop);
 
-  const urlResult = uniqueMapUrls(await readResultUrls(page));
+  const urlResult = uniqueMapUrls(collected.urls);
   const urls = urlResult.unique;
   options.onUrls?.({ urls, duplicates: urlResult.duplicates });
 

@@ -148,7 +148,7 @@
             <div class="overlay-content animate-fade">
                 <div class="spinner mb-3"></div>
                 <p class="text-lg font-semibold text-gray-800 mt-3">
-                    ⏱ Expected Time: {{ expectedTime }}
+                    Estimated Time: {{ expectedTime }}
                 </p>
                 <p class="text-sm text-gray-700 mt-2">{{ progress }}</p>
 
@@ -175,6 +175,7 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount } from "vue";
 import { countries } from "../data/countries.js";
 import { useRouter } from "vue-router";
+import { canUseFeature, getTrialContext, showLimitReached } from "../services/trialUsageService";
 
 // 🔥 Import Firestore + Auth
 import {
@@ -207,6 +208,17 @@ const isScraping = ref(false);
 const partialResultsLength = ref(0);
 const elapsedSeconds = ref(0);
 let timerInterval = null;
+let etaState = null;
+let latestProgressData = null;
+
+const SEARCH_UNIT_WEIGHT = 1;
+const LIST_UNIT_WEIGHT = 3;
+const DETAIL_UNIT_WEIGHT = 0.25;
+const EMAIL_DETAIL_UNIT_WEIGHT = 0.65;
+const MIN_LIVE_ETA_UNITS = 3;
+const MIN_LIVE_ETA_SECONDS = 20;
+const BASE_SECONDS_PER_TARGET_BATCH = 90;
+const ETA_BUFFER_MULTIPLIER = 1.35;
 
 const elapsedTimeFormatted = computed(() => {
     const hrs = String(Math.floor(elapsedSeconds.value / 3600)).padStart(2, "0");
@@ -327,6 +339,7 @@ function stopScraping() {
     window.electronAPI.stopScraping();
     isScraping.value = false;
     progress.value = "Stopping scraper...";
+    expectedTime.value = "Stopping...";
 }
 
 function viewCurrentData() {
@@ -348,7 +361,9 @@ onMounted(() => {
     document.addEventListener("click", handleClickOutside);
     if (window.electronAPI?.onScrapingProgress) {
         window.electronAPI.onScrapingProgress((progressData) => {
+            latestProgressData = progressData || {};
             progress.value = formatScrapingProgress(progressData);
+            updateExpectedTimeFromProgress(progressData);
             if (typeof progressData.dataCollected === "number") {
                 partialResultsLength.value = progressData.dataCollected;
             }
@@ -386,12 +401,118 @@ const handleClickOutside = (event) => {
     }
 };
 
-const formatMinutes = (minutes) => {
-    if (minutes < 60) return `${minutes} minutes`;
+const formatSecondsAsDuration = (totalSeconds) => {
+    const seconds = Math.max(0, Math.round(Number(totalSeconds) || 0));
+    if (seconds < 60) return "less than 1 min";
+
+    const minutes = Math.max(1, Math.ceil(seconds / 60));
+    if (minutes < 60) return `${minutes} min`;
+
     const hours = Math.floor(minutes / 60);
     const mins = Math.floor(minutes % 60);
     return mins ? `${hours} hr ${mins} min` : `${hours} hr`;
 };
+
+function getSelectedTargetCount() {
+    if (!selectedCountry.value) return 1;
+    if (!selectedStates.value.length) return 1;
+
+    return Math.max(
+        1,
+        selectedStates.value.reduce((total, state) => {
+            const stateCities = Array.isArray(state.cities) ? state.cities : [];
+            const selectedInState = selectedCities.value.filter((city) => stateCities.includes(city));
+            return total + (selectedInState.length || 1);
+        }, 0)
+    );
+}
+
+function getInitialEstimateSeconds() {
+    const targetCount = getSelectedTargetCount();
+    const workerCount = displayWindow.value ? 1 : 2;
+    const targetBatches = Math.ceil(targetCount / workerCount);
+    const emailMultiplier = scrapeEmails.value ? 1.35 : 1;
+
+    return Math.max(
+        120,
+        Math.round(targetBatches * BASE_SECONDS_PER_TARGET_BATCH * emailMultiplier * ETA_BUFFER_MULTIPLIER)
+    );
+}
+
+function resetExpectedTime() {
+    const initialEstimateSeconds = getInitialEstimateSeconds();
+    etaState = {
+        startedAt: performance.now(),
+        initialEstimateSeconds,
+        smoothedTotalSeconds: null,
+        lastTotalUnits: 0,
+    };
+    latestProgressData = null;
+    expectedTime.value = `About ${formatSecondsAsDuration(initialEstimateSeconds)}`;
+}
+
+function positiveNumber(value) {
+    const number = Number(value);
+    return Number.isFinite(number) && number > 0 ? number : 0;
+}
+
+function updateExpectedTimeFromProgress(progressData = latestProgressData) {
+    if (!etaState) return;
+
+    const elapsedSecondsSinceStart = Math.max(1, (performance.now() - etaState.startedAt) / 1000);
+    const searchesTotal = positiveNumber(progressData?.searchesTotal);
+    const searchesDone = Math.min(positiveNumber(progressData?.searchesDone), searchesTotal || Infinity);
+    const listsTotal = positiveNumber(progressData?.listsTotal);
+    const listsDone = Math.min(positiveNumber(progressData?.listsDone), listsTotal || Infinity);
+    const detailsTotal = positiveNumber(progressData?.detailsTotal);
+    const detailsDone = Math.min(positiveNumber(progressData?.detailsDone), detailsTotal || Infinity);
+    const detailWeight = scrapeEmails.value ? EMAIL_DETAIL_UNIT_WEIGHT : DETAIL_UNIT_WEIGHT;
+
+    let projectedDetailsTotal = detailsTotal;
+    const hasEnoughListSamples = listsDone >= 3 || listsDone >= Math.ceil(listsTotal * 0.1);
+    if (detailsTotal > 0 && hasEnoughListSamples && listsTotal > listsDone) {
+        projectedDetailsTotal = Math.max(detailsTotal, Math.ceil((detailsTotal / listsDone) * listsTotal));
+    }
+
+    const totalUnits =
+        Math.max(searchesTotal, searchesDone) * SEARCH_UNIT_WEIGHT +
+        Math.max(listsTotal, listsDone) * LIST_UNIT_WEIGHT +
+        Math.max(projectedDetailsTotal, detailsDone) * detailWeight;
+
+    const completedUnits = Math.min(
+        totalUnits,
+        searchesDone * SEARCH_UNIT_WEIGHT +
+            listsDone * LIST_UNIT_WEIGHT +
+            detailsDone * detailWeight
+    );
+
+    if (
+        totalUnits <= 0 ||
+        completedUnits < MIN_LIVE_ETA_UNITS ||
+        elapsedSecondsSinceStart < MIN_LIVE_ETA_SECONDS
+    ) {
+        expectedTime.value = `About ${formatSecondsAsDuration(etaState.initialEstimateSeconds)}`;
+        return;
+    }
+
+    const totalSecondsByRate = (elapsedSecondsSinceStart / completedUnits) * totalUnits * ETA_BUFFER_MULTIPLIER;
+    if (!Number.isFinite(totalSecondsByRate) || totalSecondsByRate <= elapsedSecondsSinceStart) {
+        expectedTime.value = "Finishing...";
+        return;
+    }
+
+    const totalGrew = etaState.lastTotalUnits && totalUnits > etaState.lastTotalUnits * 1.35;
+    if (!etaState.smoothedTotalSeconds || totalGrew) {
+        etaState.smoothedTotalSeconds = totalSecondsByRate;
+    } else {
+        etaState.smoothedTotalSeconds = etaState.smoothedTotalSeconds * 0.7 + totalSecondsByRate * 0.3;
+    }
+    etaState.lastTotalUnits = totalUnits;
+
+    const remainingSeconds = Math.max(0, etaState.smoothedTotalSeconds - elapsedSecondsSinceStart);
+    expectedTime.value =
+        remainingSeconds < 45 ? "Finishing..." : `${formatSecondsAsDuration(remainingSeconds)} remaining`;
+}
 
 // ✅ Helper: Save payload to localStorage
 function saveSearchHistory(payload) {
@@ -425,23 +546,26 @@ const handleSubmit = async () => {
     const searchTerm = searchTermForSubmit.value;
     if (!searchTerm) return;
     if (loading.value || isScraping.value) return;
+
+    const mapsAllowance = await canUseFeature("googleMapsLeads");
+    if (!mapsAllowance.ok) {
+        await showLimitReached("googleMapsLeads");
+        return;
+    }
+
     loading.value = true;
     isScraping.value = true;
     progress.value = "Starting scraper...";
     startTimer();
-
-    const totalCities = selectedCities.value.length;
-    let minutesPerCity = 6;
-    if (totalCities > 10) minutesPerCity = 4;
-    const totalMinutes = totalCities > 0 ? totalCities * minutesPerCity : 6;
-    expectedTime.value = formatMinutes(Math.round(totalMinutes));
+    resetExpectedTime();
 
     const payload = {
         search: searchTerm,
         displayWindow: displayWindow.value,
         lang_eng: lang_eng.value,
         country: {},
-        scrapeEmails: scrapeEmails.value
+        scrapeEmails: scrapeEmails.value,
+        trialContext: await getTrialContext()
     };
 
     if (selectedCountry.value) {
@@ -471,6 +595,7 @@ const handleSubmit = async () => {
         loading.value = false;
         isScraping.value = false;
         stopTimer();
+        etaState = null;
         if (res.success || res.partialResults) {
             router.push({ name: "Results", state: { results: res.results, time: res.time } });
         } else if (res.error) {

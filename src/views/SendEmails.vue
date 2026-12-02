@@ -290,6 +290,7 @@
 <script setup>
 import { ref, computed, onMounted } from "vue";
 import * as XLSX from "xlsx";
+import { canUseFeature, getTrialContext, showLimitReached } from "../services/trialUsageService";
 
 /* STATE */
 const manualEmailInput = ref("");
@@ -395,18 +396,25 @@ onMounted(async () => {
     });
 
     window.electronAPI.onEmailFinished(() => {
-        const sent = logs.value.filter(l => l.success).length;
-        const failed = logs.value.filter(l => !l.success).length;
+        const finishedLogs = [...logs.value];
+        const workbookRows = originalWorkbookData.value ? [...originalWorkbookData.value] : null;
+        const sent = finishedLogs.filter(l => l.success).length;
+        const failed = finishedLogs.filter(l => !l.success).length;
+        const total = totalTargetCount.value || finishedLogs.length;
         const summary = `Finished. Sent ${sent}, failed ${failed}.`;
         loading.value = false;
         isSending.value = false;
         resetInputState();
+        logs.value = finishedLogs;
+        originalWorkbookData.value = workbookRows;
+        campaignResult.value = { total, sent, failed };
         currentStatus.value = summary;
     });
 
     window.electronAPI.onEmailError((event, data) => {
         loading.value = false;
         isSending.value = false;
+        if (data?.trialLimit) return;
         alert("Error: " + data.message);
     });
 });
@@ -457,14 +465,20 @@ async function openAttachmentPicker() {
 
 /* SAVE RESULTS */
 function saveResultsAsExcel() {
-    if (!originalWorkbookData.value || !campaignResult.value) return;
+    if (!campaignResult.value) return;
     const resultMap = {};
     logs.value.forEach(log => { resultMap[log.email] = log.success; });
-  const enriched = originalWorkbookData.value.map(row => {
-    const email = getEmail(row);
-    const sentStatus = email in resultMap ? (resultMap[email] ? 'TRUE' : 'FALSE') : '';
-    return { ...row, Sent: sentStatus };
-});
+    const enriched = originalWorkbookData.value?.length
+        ? originalWorkbookData.value.map(row => {
+            const email = getEmail(row);
+            const sentStatus = email in resultMap ? (resultMap[email] ? 'TRUE' : 'FALSE') : '';
+            return { ...row, Sent: sentStatus };
+        })
+        : [...logs.value].reverse().map(log => ({
+            Email: log.email,
+            Status: log.status,
+            Sent: log.success ? 'TRUE' : 'FALSE',
+        }));
     const ws = XLSX.utils.json_to_sheet(enriched);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Results');
@@ -475,17 +489,10 @@ function saveResultsAsExcel() {
 
 /* START */
 async function startProcess() {
-    loading.value = true;
-    isSending.value = true;
-    campaignResult.value = null;
-    currentStatus.value = "Connecting to SMTP...";
-    logs.value = [];
-    processedCount.value = 0;
-
     const selectedRows = allRows.value.slice(startRow.value - 1, endRow.value);
     const excelEmails = selectedRows
-    .map(r => getEmail(r))
-    .filter(e => e !== '');
+        .map(r => getEmail(r))
+        .filter(e => e !== '');
 
     const manualEmails = manualEmailInput.value
         .split("\n").map(e => e.trim()).filter(e => e.includes('@'));
@@ -493,21 +500,39 @@ async function startProcess() {
     const finalEmails = [...new Set([...manualEmails, ...excelEmails])];
 
     if (finalEmails.length === 0) {
-        loading.value = false;
-        isSending.value = false;
         alert("Please provide at least one valid email address.");
         return;
     }
 
+    let trialContext;
+    try {
+        const allowance = await canUseFeature("emailsSent", finalEmails.length);
+        if (!allowance.ok || (!allowance.isLifetimeUser && allowance.allowed < finalEmails.length)) {
+            await showLimitReached("emailsSent");
+            return;
+        }
+        trialContext = await getTrialContext();
+    } catch (err) {
+        alert(err.message || "Please log in before sending emails.");
+        return;
+    }
+
+    loading.value = true;
+    isSending.value = true;
+    campaignResult.value = null;
+    currentStatus.value = "Connecting to SMTP...";
+    logs.value = [];
+    processedCount.value = 0;
     totalTargetCount.value = finalEmails.length;
 
-window.electronAPI.startEmailCampaign({
-    emails: [...finalEmails],
-    subject: emailSubject.value,
-    body: messageBody.value,
-    attachmentPath: attachmentPath.value || null,
-    credentials: JSON.parse(JSON.stringify(credentials.value)), // strip Vue proxy
-});
+    window.electronAPI.startEmailCampaign({
+        emails: [...finalEmails],
+        subject: emailSubject.value,
+        body: messageBody.value,
+        attachmentPath: attachmentPath.value || null,
+        credentials: JSON.parse(JSON.stringify(credentials.value)), // strip Vue proxy
+        trialContext,
+    });
 }
 </script>
 

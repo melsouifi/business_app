@@ -39,33 +39,14 @@
             </div>
 
             <div v-else class="login-form">
-                <label class="field-label" for="facebook-email">Email / Phone</label>
-                <input
-                    id="facebook-email"
-                    v-model.trim="facebookEmail"
-                    class="text-input"
-                    type="text"
-                    autocomplete="username"
-                    :disabled="loginBusy || searching"
-                />
-
-                <label class="field-label" for="facebook-password">Password</label>
-                <input
-                    id="facebook-password"
-                    v-model="facebookPassword"
-                    class="text-input"
-                    type="password"
-                    autocomplete="current-password"
-                    :disabled="loginBusy || searching"
-                    @keyup.enter="loginFacebook"
-                />
+                <p class="inline-note">Open Facebook in a normal Chrome window, log in once, and this app will save the session.</p>
 
                 <button type="button" class="primary-btn full-width login-btn" :disabled="!bridgeReady || loginBusy || searching" @click="loginFacebook">
-                    {{ loginBusy ? "Waiting for Login..." : "Login to Facebook" }}
+                    {{ loginButtonText }}
                 </button>
             </div>
 
-            <div class="sub-actions">
+            <div v-if="isSessionReady" class="sub-actions">
                 <button type="button" class="ghost-btn" :disabled="!bridgeReady || loginBusy || searching" @click="openFacebook">Open Facebook</button>
                 <button type="button" class="ghost-btn" :disabled="!bridgeReady || loginBusy || searching" @click="checkSession(true)">Check Session</button>
             </div>
@@ -209,8 +190,9 @@
                     </button>
                 </div>
                 <div class="export-actions">
-                    <button type="button" class="success-btn" :disabled="!pages.length || searching" @click="exportPages('csv')">CSV</button>
-                    <button type="button" class="success-btn" :disabled="!pages.length || searching" @click="exportPages('json')">JSON</button>
+                    <button type="button" class="success-btn" :disabled="!sortedPages.length || searching" @click="exportPages('csv')">CSV</button>
+                    <button type="button" class="success-btn" :disabled="!sortedPages.length || searching" @click="exportPages('xlsx')">XLSX</button>
+                    <button type="button" class="success-btn" :disabled="!sortedPages.length || searching" @click="exportPages('json')">JSON</button>
                 </div>
             </div>
 
@@ -243,6 +225,7 @@
                                     Likes <span>{{ sortIndicator("likes") }}</span>
                                 </button>
                             </th>
+                            <th>Status</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -297,6 +280,10 @@
                             <td>
                                 <span :class="['metric-pill', metricState(page.likesCount, page.likesNumber)]">{{ metricDisplay(page.likesCount, page.likesNumber) }}</span>
                             </td>
+                            <td>
+                                <span :class="['status-pill', detailStatusState(page)]">{{ detailStatusLabel(page) }}</span>
+                                <small v-if="page.detailError">{{ page.detailError }}</small>
+                            </td>
                         </tr>
                     </tbody>
                 </table>
@@ -332,13 +319,11 @@
 import { computed, onMounted, ref, watch } from "vue";
 
 const api = window.electronAPI || {};
-const bridgeReady = computed(() => Boolean(api.facebookCheckSession && api.facebookStartPageSearch && api.facebookExportPages));
+const bridgeReady = computed(() => Boolean(api.facebookCheckSession && api.facebookLogin && api.facebookStartPageSearch && api.facebookExportPages));
 
 const sessionStatus = ref("not_logged_in");
 const sessionMessage = ref("Not logged in.");
 const loginBusy = ref(false);
-const facebookEmail = ref("");
-const facebookPassword = ref("");
 
 const keyword = ref("");
 const country = ref("");
@@ -383,6 +368,7 @@ const sessionMeta = computed(() => {
         submitted_login: { label: "Submitted", className: "busy" },
         waiting_for_login: { label: "Waiting for login", className: "busy" },
         waiting_for_verification: { label: "Waiting for verification", className: "busy" },
+        manual_browser_login: { label: "Browser login", className: "busy" },
         logged_in: { label: "Connected", className: "ok" },
         session_expired: { label: "Session expired", className: "warn" },
         login_error: { label: "Login error", className: "error" },
@@ -392,6 +378,12 @@ const sessionMeta = computed(() => {
 });
 
 const isSessionReady = computed(() => ["logged_in", "saved_session"].includes(sessionStatus.value));
+const loginButtonText = computed(() => {
+    if (loginBusy.value) return "Waiting for Login...";
+    if (sessionStatus.value === "manual_browser_login") return "Check Login";
+    return "Login to Facebook";
+});
+const searchQueryText = computed(() => [keyword.value, country.value, city.value].map((item) => String(item || "").trim()).filter(Boolean).join(" "));
 const normalizedMaxResults = computed(() => clampNumber(maxResults.value, 100, 1, 1000));
 const normalizedMaxScrolls = computed(() => clampNumber(maxScrolls.value, 160, 1, 1000));
 const resultFilters = computed(() => ({
@@ -413,7 +405,7 @@ const hasActiveFilters = computed(() => {
         filters.contact !== "any"
     );
 });
-const canSearch = computed(() => bridgeReady.value && isSessionReady.value && !searching.value && keyword.value.trim().length > 0);
+const canSearch = computed(() => bridgeReady.value && isSessionReady.value && !searching.value && searchQueryText.value.length > 0);
 const progressTitle = computed(() => {
     if (progress.value.message) return progress.value.message;
     const labels = {
@@ -506,7 +498,7 @@ async function checkSession(verify) {
     try {
         const result = await api.facebookCheckSession({ verify });
         sessionStatus.value = result?.status || (result?.loggedIn ? "logged_in" : "not_logged_in");
-        sessionMessage.value = result?.error || statusMessageFor(sessionStatus.value);
+        sessionMessage.value = result?.message || result?.error || statusMessageFor(sessionStatus.value);
     } catch (err) {
         sessionStatus.value = "login_error";
         sessionMessage.value = err.message;
@@ -518,16 +510,14 @@ async function loginFacebook() {
     if (!api.facebookLogin) return;
     loginBusy.value = true;
     sessionStatus.value = "opening_facebook";
-    sessionMessage.value = "Opening Facebook.";
+    sessionMessage.value = "Opening Facebook. Complete login in the browser; the session saves automatically.";
 
     try {
-        const result = await api.facebookLogin({
-            email: facebookEmail.value.trim(),
-            password: facebookPassword.value,
-        });
+        const result = await api.facebookLogin();
         sessionStatus.value = result?.status || (result?.success ? "logged_in" : "login_error");
-        sessionMessage.value = result?.error || statusMessageFor(sessionStatus.value);
-        setNotice(result?.success ? "Facebook session connected." : sessionMessage.value, result?.success ? "success" : "error");
+        sessionMessage.value = result?.message || result?.error || statusMessageFor(sessionStatus.value);
+        const noticeType = result?.success ? "success" : result?.manualLoginOpened ? "info" : "error";
+        setNotice(result?.success ? "Facebook session connected and saved." : sessionMessage.value, noticeType);
     } catch (err) {
         sessionStatus.value = "login_error";
         sessionMessage.value = err.message;
@@ -579,6 +569,7 @@ function statusMessageFor(status) {
         submitted_login: "Facebook login submitted.",
         waiting_for_login: "Waiting for manual Facebook login.",
         waiting_for_verification: "Waiting for Facebook verification.",
+        manual_browser_login: "Secure Chrome login window is open. Finish login there, close it, then click Login to Facebook again.",
         session_expired: "Facebook session expired. Please log in again.",
         login_error: "Facebook login error.",
         unknown: "Facebook opened, but the login state could not be confirmed.",
@@ -625,13 +616,14 @@ function clearResults() {
 }
 
 async function exportPages(format) {
-    if (!api.facebookExportPages || !pages.value.length) return;
+    if (!api.facebookExportPages || !sortedPages.value.length) return;
     try {
         const result = await api.facebookExportPages({
             pages: sortedPages.value.map(serializePageRow),
             format,
         });
         if (result?.error) setNotice(result.error, "error");
+        else if (result?.canceled) setNotice("Export canceled.", "info");
         else if (result?.success) setNotice(`Exported ${sortedPages.value.length} pages.`, "success");
     } catch (err) {
         setNotice(`Export failed: ${err.message}`, "error");
@@ -987,6 +979,22 @@ function metricDisplay(value, numericValue) {
     if (text) return text;
     const count = metricNumberFromValue(numericValue);
     return count === null ? "-" : formatCount(count);
+}
+
+function detailStatusLabel(page = {}) {
+    const status = String(page.detailStatus || "").trim().toLowerCase();
+    if (status === "scraped") return "Scraped";
+    if (status === "error") return "Needs review";
+    if (status === "unavailable") return "Unavailable";
+    return "Collected";
+}
+
+function detailStatusState(page = {}) {
+    const status = String(page.detailStatus || "").trim().toLowerCase();
+    if (status === "scraped") return "ok";
+    if (status === "error") return "error";
+    if (status === "unavailable") return "warn";
+    return "pending";
 }
 
 function formatCount(value) {
@@ -1365,6 +1373,7 @@ function clampNumber(value, fallback, min, max) {
 }
 
 .account-panel p,
+.inline-note,
 .empty-state,
 .progress-box p {
     margin: 4px 0 0;
@@ -1372,6 +1381,15 @@ function clampNumber(value, fallback, min, max) {
     font-size: 0.82rem;
     line-height: 1.45;
     overflow-wrap: anywhere;
+}
+
+.inline-note {
+    margin: 0 0 14px;
+    padding: 10px 12px;
+    color: #285ea8;
+    background: #edf5ff;
+    border: 1px solid #cfe4ff;
+    border-radius: 8px;
 }
 
 .login-form,
@@ -1695,7 +1713,7 @@ button:disabled {
 
 table {
     width: 100%;
-    min-width: 1280px;
+    min-width: 1380px;
     border-collapse: collapse;
 }
 
@@ -1820,7 +1838,8 @@ td small {
 }
 
 .contact-pill,
-.metric-pill {
+.metric-pill,
+.status-pill {
     min-height: 28px;
     display: inline-flex;
     align-items: center;
@@ -1900,6 +1919,25 @@ td small {
     color: #1e40af;
     background: #eff6ff;
     border: 1px solid #bfdbfe;
+}
+
+.status-pill.ok {
+    color: #166534;
+    background: #f0fdf4;
+    border: 1px solid #bbf7d0;
+}
+
+.status-pill.warn,
+.status-pill.pending {
+    color: #92400e;
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+}
+
+.status-pill.error {
+    color: #991b1b;
+    background: #fef2f2;
+    border: 1px solid #fecaca;
 }
 
 .empty-state {
@@ -2027,7 +2065,7 @@ td small {
     }
 
     .pages-table table {
-        min-width: 1180px;
+        min-width: 1380px;
     }
 }
 </style>

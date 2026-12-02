@@ -1,7 +1,9 @@
 const createFacebookSession = require("./facebookSession");
 const { collectMembers } = require("./facebookMembers");
+const { collectFacebookMarketplaceListings } = require("./facebookMarketplaceSearch");
 const { collectFacebookPages } = require("./facebookPageSearch");
 const { sendMessages } = require("./facebookMessaging");
+const { dedupeMarketplaceListings, exportMarketplaceListings } = require("./facebookMarketplace");
 const { dedupePages, exportPages } = require("./facebookPages");
 const {
   dedupeProfiles,
@@ -23,6 +25,11 @@ function createFacebookService({ userDataPath, chromePath, log }) {
   };
 
   const pageSearchState = {
+    active: false,
+    stopRequested: false,
+  };
+
+  const marketplaceState = {
     active: false,
     stopRequested: false,
   };
@@ -108,24 +115,56 @@ function createFacebookService({ userDataPath, chromePath, log }) {
     return { success: true };
   }
 
+  async function startMarketplaceSearch(args, onProgress) {
+    if (marketplaceState.active) {
+      throw new Error("A Facebook Marketplace scrape is already running.");
+    }
+
+    marketplaceState.active = true;
+    marketplaceState.stopRequested = false;
+
+    try {
+      return await collectFacebookMarketplaceListings({
+        session,
+        ...args,
+        onProgress,
+        shouldStop: () => marketplaceState.stopRequested,
+        log,
+      });
+    } finally {
+      marketplaceState.active = false;
+    }
+  }
+
+  function stopMarketplaceSearch() {
+    marketplaceState.stopRequested = true;
+    log.info("Facebook Marketplace scrape stop requested");
+    return { success: true };
+  }
+
   return {
     checkSession: (args) => session.checkSession(args),
     close: () => session.close(),
+    exportMarketplaceListings: (filePath, listings, format) => exportMarketplaceListings(filePath, listings, format),
     exportPages: (filePath, pages, format) => exportPages(filePath, pages, format),
     exportProfiles: (filePath, profiles, format) => exportProfiles(filePath, profiles, format),
     importProfiles: (filePaths) => importProfiles(userDataPath, filePaths),
     login: (args) => session.login(args),
     logout: () => session.logout(),
+    openManualLoginWindow: (args) => session.openManualLoginWindow(args),
     openFacebook: (url) => (url ? session.openUrl(url) : session.openFacebook()),
     readProfiles: () => [],
     removeProfiles: () => [],
     replaceProfiles: (profiles) => dedupeProfiles(profiles || []),
     startCollection,
+    startMarketplaceSearch,
     startPageSearch,
     startMessaging,
     stopCollection,
+    stopMarketplaceSearch,
     stopPageSearch,
     stopMessaging,
+    replaceMarketplaceListings: (listings) => dedupeMarketplaceListings(listings || []),
     replacePages: (pages) => dedupePages(pages || []),
     upsertProfiles: (profiles) => {
       const normalized = dedupeProfiles(profiles || []);

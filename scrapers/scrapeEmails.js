@@ -133,7 +133,7 @@ async function launchBrowser({ headless }) {
 }
 
 // -------- Main Function -------- //
-module.exports = getAllEmailsAndSocialLinks = async (data) => {
+module.exports = getAllEmailsAndSocialLinks = async (data, options = {}) => {
   // PRE-FILTER: Remove items without websites BEFORE launching browsers
   const validData = data.filter(item => {
     const website = item["Website"]?.trim();
@@ -181,7 +181,7 @@ module.exports = getAllEmailsAndSocialLinks = async (data) => {
   console.log(`🚀 Launching ${activeChunks.length} parallel browsers for ${validData.length} websites...`);
 
   await Promise.all(
-    activeChunks.map((chunk, idx) => scrapeChunk(chunk, idx + 1))
+    activeChunks.map((chunk, idx) => scrapeChunk(chunk, idx + 1, options))
   );
 
   const finalData = data;
@@ -191,7 +191,15 @@ module.exports = getAllEmailsAndSocialLinks = async (data) => {
 };
 
 // -------- Scrape Chunk Function -------- //
-const scrapeChunk = async (chunk, browserIndex) => {
+async function takeEmailAllowance(options, count) {
+  const requested = Math.max(0, Math.floor(Number(count || 0)));
+  if (!requested) return 0;
+  if (!options?.emailLimiter || typeof options.emailLimiter.take !== "function") return requested;
+  const reservation = await options.emailLimiter.take(requested, { allowPartial: true });
+  return Math.max(0, Math.floor(Number(reservation?.amount || 0)));
+}
+
+const scrapeChunk = async (chunk, browserIndex, options = {}) => {
   const browser = await launchBrowser({ headless: 'new' });
   const page = await browser.newPage();
   
@@ -241,9 +249,10 @@ const scrapeChunk = async (chunk, browserIndex) => {
 
       const { emails, socialLinks } = await extractContactsFromLoadedPage(page);
       const validEmails = emails.filter((email) => isValidEmail(email));
+      const allowedEmailCount = await takeEmailAllowance(options, Math.min(3, validEmails.length));
 
       // Add emails (up to 3)
-      validEmails.slice(0, 3).forEach((email, index) => {
+      validEmails.slice(0, allowedEmailCount).forEach((email, index) => {
         item[`email ${index + 1}`] = sanitizeEmail(email.toLowerCase());
       });
 
@@ -251,6 +260,7 @@ const scrapeChunk = async (chunk, browserIndex) => {
       Object.assign(item, socialLinks);
 
     } catch (err) {
+      if (err?.code === "TRIAL_LIMIT_REACHED") throw err;
       console.error(`❌ Browser ${browserIndex} → Error on ${website}:`, err.message);
     }
   }

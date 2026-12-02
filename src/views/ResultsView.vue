@@ -242,6 +242,11 @@ async function scrapeEmails() {
     try {
         const safeRows = JSON.parse(JSON.stringify(exportRows(filteredResults.value, headers.value)));
         const newResults = await window.electronAPI.scrapeWebsites(safeRows);
+        if (newResults?.[0]?.trialLimit) {
+            loading.value = false;
+            estimatedTime.value = 0;
+            return;
+        }
         setLocationResults(newResults);
         emailsIsDone.value = true;
     } catch (err) {

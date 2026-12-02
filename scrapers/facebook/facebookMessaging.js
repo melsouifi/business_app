@@ -652,6 +652,7 @@ async function sendMessages({
   delayMinMs = 15000,
   delayMaxMs = 30000,
   skipAlreadyMessaged = true,
+  messageLimiter = null,
   onProgress,
   shouldStop,
   log,
@@ -741,7 +742,11 @@ async function sendMessages({
       workingProfiles[index] = profile;
       emit({ status: "sending", profile });
 
+      let messageReservation = null;
       try {
+        if (messageLimiter && typeof messageLimiter.take === "function") {
+          messageReservation = await messageLimiter.take(1);
+        }
         const finalMessage = personalizeMessage(message, profile);
         let textbox = await openComposer(page, profile, log);
         if (hasMessage) {
@@ -770,6 +775,10 @@ async function sendMessages({
         log.info("Facebook message sent:", profile.profileUrl || profile.profileId);
         emit({ status: "sent", profile });
       } catch (err) {
+        if (messageReservation && typeof messageLimiter?.refund === "function") {
+          await messageLimiter.refund(messageReservation);
+          messageReservation = null;
+        }
         summary.completed += 1;
         summary.failed += 1;
         profile = patchProfile(profile, {
@@ -782,6 +791,20 @@ async function sendMessages({
           error: err.message,
         });
         emit({ status: "failed", profile, error: err.message });
+
+        if (err?.code === "TRIAL_LIMIT_REACHED") {
+          summary.stopped = true;
+          const remainingCount = workingProfiles.length - index - 1;
+          summary.completed += remainingCount;
+          summary.skipped += remainingCount;
+          for (let rest = index + 1; rest < workingProfiles.length; rest += 1) {
+            workingProfiles[rest] = patchProfile(workingProfiles[rest], {
+              messageStatus: "skipped",
+              messageError: "Facebook messaging trial limit reached.",
+            });
+          }
+          break;
+        }
 
         if (err.code === "FACEBOOK_SESSION_EXPIRED" || /session expired|log in again/i.test(err.message)) {
           throw err;

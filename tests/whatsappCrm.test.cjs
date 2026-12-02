@@ -8,7 +8,9 @@ const {
   buildMediaMessagePayload,
   buildTemplateMessagePayload,
   buildTextMessagePayload,
+  createResilientGraphLookup,
   createWhatsAppCrmService,
+  graphErrorDetails,
   isOptOutText,
   normalizeWebhookPublicUrl,
 } = require("../scrapers/whatsapp/whatsappCrmService");
@@ -78,6 +80,52 @@ function makeService(options = {}) {
   });
 }
 
+test("Graph DNS lookup falls back to resolve4 when system lookup is unavailable", async () => {
+  const calls = [];
+  const lookup = createResilientGraphLookup({
+    lookup(hostname, options, callback) {
+      calls.push(["lookup", hostname, options.family]);
+      const err = new Error("getaddrinfo ENOTFOUND graph.facebook.com");
+      err.code = "ENOTFOUND";
+      callback(err);
+    },
+    resolve4(hostname, callback) {
+      calls.push(["resolve4", hostname]);
+      callback(null, ["102.132.97.18"]);
+    },
+  });
+
+  const result = await new Promise((resolve, reject) => {
+    lookup("graph.facebook.com", { family: 4 }, (err, address, family) => {
+      if (err) reject(err);
+      else resolve({ address, family });
+    });
+  });
+
+  assert.deepEqual(calls, [
+    ["lookup", "graph.facebook.com", 4],
+    ["resolve4", "graph.facebook.com"],
+  ]);
+  assert.deepEqual(result, { address: "102.132.97.18", family: 4 });
+});
+
+test("Graph API errors include nested Meta invalid parameter details", () => {
+  const details = graphErrorDetails({
+    statusText: "Bad Request",
+    data: {
+      error: {
+        message: "Invalid parameter",
+        error_data: { details: "file_type must be image/jpeg or image/png" },
+        error_user_msg: "Check the selected image and try again.",
+      },
+    },
+  });
+
+  assert.match(details, /Invalid parameter/);
+  assert.match(details, /file_type must be image\/jpeg or image\/png/);
+  assert.match(details, /Check the selected image/);
+});
+
 test("public webhook URLs default to the WhatsApp webhook path", withoutWhatsappEnv(async () => {
   assert.equal(
     normalizeWebhookPublicUrl("https://example.ngrok-free.dev"),
@@ -97,6 +145,52 @@ test("public webhook URLs default to the WhatsApp webhook path", withoutWhatsapp
     webhook: { publicUrl: "https://example.ngrok-free.dev/" },
   });
   assert.equal(settings.webhook.publicUrl, "https://example.ngrok-free.dev/webhooks/whatsapp");
+}));
+
+test("settings accept Meta App ID aliases and expose configured state", withoutWhatsappEnv(async () => {
+  const service = makeService();
+
+  const settings = service.saveSettings({
+    mode: "cloud_api",
+    meta_app_id: " 987654321 ",
+    cloud: {
+      phoneNumberId: "phone-123",
+    },
+  });
+
+  assert.equal(settings.cloud.metaAppId, "987654321");
+  assert.equal(settings.cloud.metaAppIdConfigured, true);
+  assert.equal(settings.cloud.metaAppIdSource, "stored");
+}));
+
+test("legacy Meta App ID settings are migrated into cloud settings", withoutWhatsappEnv(async () => {
+  const userDataPath = tempUserData();
+  const dataDir = path.join(userDataPath, "whatsapp_crm");
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dataDir, "crm.json"),
+    JSON.stringify({
+      settings: {
+        metaAppId: "legacy-app-123",
+        cloud: {
+          phoneNumberId: "phone-123",
+        },
+      },
+    }),
+    "utf8"
+  );
+  const service = createWhatsAppCrmService({
+    userDataPath,
+    log: { info() {}, warn() {}, error() {} },
+    graphRequest: async () => ({}),
+    featureFlags: TEST_FEATURE_FLAGS,
+  });
+
+  const settings = service.sanitizedSettings();
+
+  assert.equal(settings.cloud.metaAppId, "legacy-app-123");
+  assert.equal(settings.cloud.metaAppIdConfigured, true);
+  assert.equal(settings.cloud.metaAppIdSource, "stored");
 }));
 
 test("business account name saves separately from Meta returned name", withoutWhatsappEnv(async () => {
@@ -190,7 +284,7 @@ async function recordRecentInbound(service, { phone = "201001112222", name = "Sa
   return service.saveContact({ name, phone, optInStatus: "opted_in" }).contact;
 }
 
-test("templates and automations are paused by default", withoutWhatsappEnv(async () => {
+test("templates are active and automations are paused by default", withoutWhatsappEnv(async () => {
   const userDataPath = tempUserData();
   const graphCalls = [];
   const activeService = createWhatsAppCrmService({
@@ -230,14 +324,12 @@ test("templates and automations are paused by default", withoutWhatsappEnv(async
     },
   });
 
-  assert.throws(
-    () => pausedService.saveTemplate({ name: "lead_follow_up", body: "Hi {{1}}" }),
-    /coming soon/i
-  );
-  await assert.rejects(
-    pausedService.sendTemplate({ to: "201001112222", templateName: "hello_world", language: "en_US" }),
-    /coming soon/i
-  );
+  const template = pausedService.saveTemplate({ name: "lead_follow_up", body: "Hi {{1}}" });
+  assert.equal(template.name, "lead_follow_up");
+  const sentTemplate = await pausedService.sendTemplate({ to: "201001112222", templateName: "hello_world", language: "en_US" });
+  assert.equal(sentTemplate.success, true);
+  assert.equal(graphCalls.length, 1);
+  assert.equal(graphCalls[0].data.type, "template");
   assert.throws(() => pausedService.saveAutomationRules([]), /coming soon/i);
 
   const rules = pausedService.listAutomationRules();
@@ -267,7 +359,7 @@ test("templates and automations are paused by default", withoutWhatsappEnv(async
       },
     ],
   });
-  assert.equal(graphCalls.length, 0);
+  assert.equal(graphCalls.length, 1);
 }));
 
 test("Cloud API message payloads are built without frontend secrets", () => {
@@ -285,6 +377,16 @@ test("Cloud API message payloads are built without frontend secrets", () => {
     buildTextMessagePayload({ to: "201001112222", body: "Line one\n\nLine two" }).text.body,
     "Line one\n\nLine two"
   );
+  assert.deepEqual(buildTextMessagePayload({ recipient: "MY.1403709325121885", body: "Reply" }), {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    recipient: "MY.1403709325121885",
+    type: "text",
+    text: {
+      preview_url: false,
+      body: "Reply",
+    },
+  });
 
   assert.deepEqual(
     buildTemplateMessagePayload({
@@ -311,6 +413,30 @@ test("Cloud API message payloads are built without frontend secrets", () => {
         ],
       },
     }
+  );
+
+  assert.deepEqual(
+    buildTemplateMessagePayload({
+      to: "201001112222",
+      templateName: "promo_image",
+      language: "en_US",
+      variables: ["Sara"],
+      headerMedia: { id: "uploaded-image-1" },
+    }).template.components,
+    [
+      {
+        type: "header",
+        parameters: [
+          { type: "image", image: { id: "uploaded-image-1" } },
+        ],
+      },
+      {
+        type: "body",
+        parameters: [
+          { type: "text", text: "Sara" },
+        ],
+      },
+    ]
   );
 
   assert.deepEqual(
@@ -380,6 +506,142 @@ test("webhook inbound messages create contact, conversation, and one idempotent 
   assert.equal(store.conversations[0].unreadCount, 1);
   assert.equal(store.messages.length, 1);
   assert.equal(store.messages[0].whatsappMessageId, "wamid.inbound.1");
+}));
+
+test("BSUID-only webhook messages can be replied to with recipient field", withoutWhatsappEnv(async () => {
+  let sentPayload = null;
+  const webhookTimestamp = String(Math.floor(Date.now() / 1000));
+  const service = makeService({
+    graphRequest: async ({ url, data }) => {
+      if (url.endsWith("/messages")) {
+        sentPayload = data;
+        return { messages: [{ id: "wamid.bsuid.reply" }] };
+      }
+      return {};
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "123456",
+      accessToken: "secret-token",
+      webhookVerifyToken: "verify-token",
+    },
+  });
+
+  await service.handleWebhookPayload({
+    object: "whatsapp_business_account",
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              contacts: [{ user_id: "MY.1403709325121885", profile: { name: "Ryan OOI" } }],
+              messages: [
+                {
+                  from_user_id: "MY.1403709325121885",
+                  id: "wamid.bsuid.inbound",
+                  timestamp: webhookTimestamp,
+                  type: "text",
+                  text: { body: "Can you reply?" },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  });
+
+  const store = service.readStore();
+  assert.equal(store.contacts[0].phone, "");
+  assert.equal(store.contacts[0].userId, "MY.1403709325121885");
+  assert.equal(store.conversations[0].userId, "MY.1403709325121885");
+
+  const result = await service.sendMessage({
+    contactId: store.contacts[0].id,
+    conversationId: store.conversations[0].id,
+    body: "Yes, I can reply.",
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(sentPayload.to, undefined);
+  assert.equal(sentPayload.recipient, "MY.1403709325121885");
+  assert.equal(sentPayload.text.body, "Yes, I can reply.");
+}));
+
+test("stored BSUID-only conversations are backfilled from raw webhook data before reply", withoutWhatsappEnv(async () => {
+  const tempDir = tempUserData();
+  const dataDir = path.join(tempDir, "whatsapp_crm");
+  fs.mkdirSync(dataDir, { recursive: true });
+  const timestamp = new Date().toISOString();
+  fs.writeFileSync(
+    path.join(dataDir, "crm.json"),
+    JSON.stringify({
+      settings: {
+        mode: "cloud_api",
+        connectionStatus: "connected",
+        cloud: { phoneNumberId: "123456", accessTokenConfigured: true, webhookVerifyTokenConfigured: true },
+      },
+      contacts: [{ id: "wa_contact_masked", name: "Masked Customer", phone: "", whatsappId: "", updatedAt: timestamp }],
+      conversations: [{
+        id: "wa_conv_masked",
+        contactId: "wa_contact_masked",
+        phone: "",
+        whatsappId: "",
+        title: "Masked Customer",
+        status: "open",
+        unreadCount: 0,
+        lastInboundAt: timestamp,
+        lastMessageAt: timestamp,
+        updatedAt: timestamp,
+      }],
+      messages: [{
+        id: "wa_msg_masked",
+        whatsappMessageId: "wamid.masked.inbound",
+        conversationId: "wa_conv_masked",
+        contactId: "wa_contact_masked",
+        direction: "inbound",
+        type: "text",
+        body: "Hello",
+        status: "received",
+        timestamp,
+        raw: { from_user_id: "MY.1403709325121885", id: "wamid.masked.inbound", type: "text" },
+      }],
+    }),
+    "utf8"
+  );
+
+  let sentPayload = null;
+  const service = createWhatsAppCrmService({
+    userDataPath: tempDir,
+    log: { info() {}, warn() {}, error() {} },
+    graphRequest: async ({ url, data }) => {
+      if (url.endsWith("/messages")) {
+        sentPayload = data;
+        return { messages: [{ id: "wamid.masked.reply" }] };
+      }
+      return {};
+    },
+    featureFlags: TEST_FEATURE_FLAGS,
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: { phoneNumberId: "123456", accessToken: "secret-token", webhookVerifyToken: "verify-token" },
+  });
+
+  const store = service.readStore();
+  assert.equal(store.contacts[0].userId, "MY.1403709325121885");
+  assert.equal(store.conversations[0].userId, "MY.1403709325121885");
+
+  await service.sendMessage({
+    conversationId: "wa_conv_masked",
+    contactId: "wa_contact_masked",
+    body: "Reply from stored conversation",
+  });
+
+  assert.equal(sentPayload.recipient, "MY.1403709325121885");
+  assert.equal(sentPayload.to, undefined);
 }));
 
 test("webhook inbound messages without IDs do not collapse into one duplicate", withoutWhatsappEnv(async () => {
@@ -512,6 +774,55 @@ test("stored duplicate webhook messages do not increment unread count again", wi
   assert.equal(repeated.processedMessages, 0);
   assert.equal(repeated.duplicates, 1);
   assert.equal(store.messages.length, 1);
+  assert.equal(store.conversations[0].unreadCount, 1);
+}));
+
+test("stored missing-id webhook replays do not create delayed duplicates", withoutWhatsappEnv(async () => {
+  const tempDir = tempUserData();
+  const service = createWhatsAppCrmService({
+    userDataPath: tempDir,
+    log: { info() {}, warn() {}, error() {} },
+    graphRequest: async () => ({ messages: [{ id: "wamid.stubbed" }] }),
+    featureFlags: TEST_FEATURE_FLAGS,
+  });
+  const payload = {
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              contacts: [{ wa_id: "201001112222", profile: { name: "Sara Client" } }],
+              messages: [
+                {
+                  from: "201001112222",
+                  timestamp: "1760000000",
+                  type: "text",
+                  text: { body: "Retry without a provider id" },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  await service.handleWebhookPayload(payload);
+  const firstStore = service.readStore();
+  firstStore.processedEvents = [];
+  fs.writeFileSync(
+    path.join(tempDir, "whatsapp_crm", "crm.json"),
+    JSON.stringify(firstStore, null, 2),
+    "utf8"
+  );
+
+  const replay = await service.handleWebhookPayload(payload);
+  const store = service.readStore();
+
+  assert.equal(replay.processedMessages, 0);
+  assert.equal(replay.duplicates, 1);
+  assert.equal(store.messages.length, 1);
+  assert.equal(store.messages[0].body, "Retry without a provider id");
   assert.equal(store.conversations[0].unreadCount, 1);
 }));
 
@@ -787,9 +1098,105 @@ test("status webhooks correlate to outbound WhatsApp message IDs", withoutWhatsa
   message = service.readStore().messages.find((row) => row.whatsappMessageId === "wamid.outbound.1");
   assert.equal(message.status, "read");
   assert.equal(message.statusHistory.at(-1).status, "read");
+  assert.equal(service.listConversations()[0].lastMessagePreview, "Read");
+  assert.equal(service.listConversations()[0].lastMessageStatus, "read");
 }));
 
-test("sendMessage attempts direct normal messages without a recent inbound message", withoutWhatsappEnv(async () => {
+test("accepted outbound messages explain why they are waiting for sent status", withoutWhatsappEnv(async () => {
+  const service = makeService({
+    graphRequest: async ({ url }) => {
+      if (url.endsWith("/messages")) return { messages: [{ id: "wamid.waiting.reason" }] };
+      return {};
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "123456",
+      accessToken: "secret-token",
+      webhookVerifyToken: "verify-token",
+    },
+    webhook: { publicUrl: "https://example.ngrok-free.dev/webhooks/whatsapp" },
+  });
+  service.setLocalWebhookUrl("http://127.0.0.1:28783/webhooks/whatsapp");
+
+  const result = await service.sendMessage({
+    to: "201001112222",
+    body: "Hello",
+    optInStatus: "opted_in",
+    allowOutsideWindow: true,
+  });
+  const [message] = service.getMessages(result.message.conversationId);
+  const diagnostics = service.getDeliveryDiagnostics();
+
+  assert.equal(result.message.status, "accepted");
+  assert.equal(message.deliveryDiagnostics.state, "awaiting_delivery_status");
+  assert.match(message.deliveryDiagnostics.reason, /no webhook events have reached this app/i);
+  assert.equal(diagnostics.totals.waitingMessages, 1);
+  assert.equal(diagnostics.messages[0].whatsappMessageId, "wamid.waiting.reason");
+}));
+
+test("delivery diagnostics record unmatched status webhooks", withoutWhatsappEnv(async () => {
+  const service = makeService({
+    graphRequest: async ({ url }) => {
+      if (url.endsWith("/messages")) return { messages: [{ id: "wamid.waiting.match" }] };
+      return {};
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "123456",
+      accessToken: "secret-token",
+      webhookVerifyToken: "verify-token",
+    },
+    webhook: { publicUrl: "https://example.ngrok-free.dev/webhooks/whatsapp" },
+  });
+  service.setLocalWebhookUrl("http://127.0.0.1:28783/webhooks/whatsapp");
+  service.verifyWebhook({
+    "hub.mode": "subscribe",
+    "hub.verify_token": "verify-token",
+    "hub.challenge": "ok",
+  });
+  service.verifyWebhook({
+    "hub.mode": "subscribe",
+    "hub.verify_token": "verify-token",
+    "hub.challenge": "ok",
+    "crm.self_test": "1",
+  });
+
+  const sent = await service.sendMessage({
+    to: "201001112222",
+    body: "Hello",
+    optInStatus: "opted_in",
+    allowOutsideWindow: true,
+  });
+  const webhookResult = await service.handleWebhookPayload({
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              statuses: [
+                { id: "wamid.someone.else", status: "sent" },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  });
+  const [message] = service.getMessages(sent.message.conversationId);
+  const diagnostics = service.getDeliveryDiagnostics();
+
+  assert.equal(webhookResult.statusEvents, 1);
+  assert.equal(webhookResult.statusUpdates, 0);
+  assert.equal(webhookResult.unmatchedStatusUpdates, 1);
+  assert.equal(diagnostics.webhookDiagnostics.unmatchedStatusEvents[0].id, "wamid.someone.else");
+  assert.match(message.deliveryDiagnostics.reason, /recent status IDs did not match/i);
+}));
+
+test("sendMessage rejects direct normal messages without a recent inbound message unless explicitly allowed", withoutWhatsappEnv(async () => {
   let calledGraph = false;
   let sentPayload = null;
   const service = makeService({
@@ -816,17 +1223,157 @@ test("sendMessage attempts direct normal messages without a recent inbound messa
     optInStatus: "opted_in",
   });
 
+  await assert.rejects(
+    service.sendMessage({
+      contactId: contact.id,
+      conversationId: conversation.id,
+      to: contact.phone,
+      body: "Hello without a recent inbound.",
+    }),
+    /approved template/
+  );
+  assert.equal(calledGraph, false);
+  assert.equal(service.readStore().messages.length, 0);
+
   const result = await service.sendMessage({
     contactId: contact.id,
     conversationId: conversation.id,
     to: contact.phone,
     body: "Hello without a recent inbound.",
+    allowOutsideWindow: true,
   });
-
   assert.equal(result.success, true);
   assert.equal(calledGraph, true);
   assert.equal(sentPayload.text.body, "Hello without a recent inbound.");
   assert.equal(service.readStore().messages.length, 1);
+}));
+
+test("outbound sends show API accepted in conversation previews without hiding stored payloads", withoutWhatsappEnv(async () => {
+  const service = makeService({
+    graphRequest: async ({ url }) => {
+      if (url.endsWith("/messages")) return { messages: [{ id: "wamid.preview.accepted" }] };
+      return {};
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "123456",
+      accessToken: "secret-token",
+      webhookVerifyToken: "verify-token",
+    },
+  });
+
+  const result = await service.sendMessage({
+    to: "201001112222",
+    body: "This exact outbound copy should stay in storage.",
+    allowOutsideWindow: true,
+  });
+  const conversationId = result.message.conversationId;
+  const [conversation] = service.listConversations();
+  const [message] = service.getMessages(conversationId);
+
+  assert.equal(conversation.lastMessagePreview, "API accepted");
+  assert.equal(conversation.lastMessageDirection, "outbound");
+  assert.equal(conversation.lastMessageStatus, "accepted");
+  assert.equal(message.body, "This exact outbound copy should stay in storage.");
+}));
+
+test("received webhook messages keep inbound preview text after API accepted outbound sends", withoutWhatsappEnv(async () => {
+  const service = makeService({
+    graphRequest: async ({ url }) => {
+      if (url.endsWith("/messages")) return { messages: [{ id: "wamid.preview.before.inbound" }] };
+      return {};
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "123456",
+      accessToken: "secret-token",
+      webhookVerifyToken: "verify-token",
+    },
+  });
+
+  await service.sendMessage({
+    to: "201001112222",
+    body: "Outbound body is not the list preview.",
+    allowOutsideWindow: true,
+  });
+  await service.handleWebhookPayload({
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              contacts: [{ wa_id: "201001112222", profile: { name: "Sara Client" } }],
+              messages: [
+                {
+                  id: "wamid.preview.inbound",
+                  from: "201001112222",
+                  timestamp: String(Math.floor(Date.now() / 1000) + 10),
+                  type: "text",
+                  text: { body: "Received reply should be visible." },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  });
+
+  const [conversation] = service.listConversations();
+  assert.equal(conversation.lastMessagePreview, "Received reply should be visible.");
+  assert.equal(conversation.lastMessageDirection, "inbound");
+  assert.equal(conversation.lastMessageStatus, "received");
+}));
+
+test("sendMessage and sendTemplate reject invalid recipients before Graph calls", withoutWhatsappEnv(async () => {
+  let graphCalls = 0;
+  const service = makeService({
+    graphRequest: async () => {
+      graphCalls += 1;
+      return { messages: [{ id: "wamid.should.not.send" }] };
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "123456",
+      accessToken: "secret-token",
+      webhookVerifyToken: "verify-token",
+    },
+  });
+  const { contact } = service.saveContact({
+    name: "No Phone Yet",
+  });
+
+  await assert.rejects(
+    service.sendMessage({
+      to: "not a phone",
+      body: "This should not send.",
+    }),
+    /valid WhatsApp phone number/
+  );
+  await assert.rejects(
+    service.sendMessage({
+      contactId: contact.id,
+      body: "This contact has no phone.",
+    }),
+    /valid WhatsApp phone number/
+  );
+  await assert.rejects(
+    service.sendTemplate({
+      contactId: contact.id,
+      templateName: "hello_world",
+      language: "en_US",
+    }),
+    /valid WhatsApp phone number/
+  );
+
+  assert.equal(graphCalls, 0);
+  assert.equal(service.readStore().messages.length, 0);
 }));
 
 test("sendMessage can upload and send a local image", withoutWhatsappEnv(async () => {
@@ -1469,6 +2016,7 @@ test("campaign history returns one row per campaign id", withoutWhatsappEnv(asyn
     name: "Duplicate history row",
     mode: "message",
     messageBody: "Hi {{name}}, this should only appear once.",
+    allowOutsideWindow: true,
     startAt: "2099-01-01T10:00:00.000Z",
     intervalSeconds: 30,
     contactIds: [contact.id],
@@ -1650,6 +2198,7 @@ test("canceling an active campaign stops queued recipients without restarting", 
     name: "Stop active",
     mode: "message",
     messageBody: "Hi {{name}}, send once.",
+    allowOutsideWindow: true,
     startAt: "2099-01-01T10:00:00.000Z",
     intervalSeconds: 30,
     contactIds: [first.id, second.id],
@@ -1713,6 +2262,7 @@ test("removing an active campaign deletes it and stops queued recipients", witho
     name: "Remove active",
     mode: "message",
     messageBody: "Hi {{name}}, send once.",
+    allowOutsideWindow: true,
     startAt: "2099-01-01T10:00:00.000Z",
     intervalSeconds: 30,
     contactIds: [first.id, second.id],
@@ -2010,7 +2560,7 @@ test("normal message campaigns can use imported rows that match active conversat
   assert.equal(service.readStore().contacts.length, 1);
 }));
 
-test("normal message campaigns schedule valid numbers without an active customer service window", withoutWhatsappEnv(async () => {
+test("normal message campaigns reject new customers outside the customer service window", withoutWhatsappEnv(async () => {
   const service = makeService();
   service.saveSettings({
     mode: "cloud_api",
@@ -2025,16 +2575,35 @@ test("normal message campaigns schedule valid numbers without an active customer
     optInStatus: "opted_in",
   }).contact;
 
-  const campaign = service.createCampaign({
+  assert.throws(() => service.createCampaign({
     name: "Direct normal campaign",
     mode: "message",
-    messageBody: "Hi {{name}}, this should send.",
+    messageBody: "Hi {{name}}, this should not send as a normal message.",
+    startAt: "2099-01-01T10:00:00.000Z",
+    intervalSeconds: 30,
+    contactIds: [contact.id],
+  }), /approved template|24-hour/);
+
+  service.saveTemplate({
+    name: "customer_greeting",
+    language: "en_US",
+    status: "approved",
+    body: "Hi {{1}}",
+    variables: ["customer_name"],
+    localDraft: false,
+  });
+  const campaign = service.createCampaign({
+    name: "Template campaign",
+    mode: "template",
+    templateName: "customer_greeting",
+    language: "en_US",
+    variables: ["{{name}}"],
     startAt: "2099-01-01T10:00:00.000Z",
     intervalSeconds: 30,
     contactIds: [contact.id],
   });
 
-  assert.equal(campaign.mode, "message");
+  assert.equal(campaign.mode, "template");
   assert.equal(campaign.totals.total, 1);
   assert.equal(campaign.totals.scheduled, 1);
   assert.equal(campaign.recipients[0].error, "");
@@ -2527,6 +3096,283 @@ test("failed completed campaigns can retry recipients after template variables a
   assert.equal(sentPayloads[0].template.components, undefined);
 }));
 
+test("sendTemplate validates the exact approved template language before Graph calls", withoutWhatsappEnv(async () => {
+  let graphCalls = 0;
+  const service = makeService({
+    graphRequest: async () => {
+      graphCalls += 1;
+      return { messages: [{ id: "wamid.should.not.send" }] };
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "123456",
+      accessToken: "secret-token",
+    },
+  });
+  service.saveTemplate({
+    name: "customer_greeting",
+    language: "en_US",
+    status: "approved",
+    body: "Hello {{1}}",
+    variables: ["customer_name"],
+    localDraft: false,
+  });
+
+  await assert.rejects(
+    service.sendTemplate({
+      to: "201001112222",
+      templateName: "customer_greeting",
+      language: "ms_MY",
+      variables: ["Sara Client"],
+    }),
+    /ms_MY translation/
+  );
+  assert.equal(graphCalls, 0);
+}));
+
+test("sendTemplate includes parameter names for approved named templates", withoutWhatsappEnv(async () => {
+  let sentPayload = null;
+  const service = makeService({
+    graphRequest: async ({ url, data }) => {
+      if (url.endsWith("/messages")) {
+        sentPayload = data;
+      }
+      return { messages: [{ id: "wamid.named.template" }] };
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "123456",
+      accessToken: "secret-token",
+    },
+  });
+  service.saveTemplate({
+    name: "named_order_update",
+    language: "en_US",
+    category: "utility",
+    status: "approved",
+    body: "Hi {{customer_name}}, your order {{order_number}} is ready.",
+    localDraft: false,
+  });
+
+  await service.sendTemplate({
+    to: "201001112222",
+    templateName: "named_order_update",
+    language: "en_US",
+    variables: ["Sara Client", "A1001"],
+  });
+
+  assert.deepEqual(sentPayload.template.components, [
+    {
+      type: "body",
+      parameters: [
+        { type: "text", parameter_name: "customer_name", text: "Sara Client" },
+        { type: "text", parameter_name: "order_number", text: "A1001" },
+      ],
+    },
+  ]);
+}));
+
+test("sendTemplate uploads a local image for approved image-header templates", withoutWhatsappEnv(async () => {
+  const imagePath = path.join(tempUserData(), "header.png");
+  fs.writeFileSync(imagePath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  let sentPayload = null;
+  const service = makeService({
+    graphRequest: async ({ url, data }) => {
+      if (url.endsWith("/media")) {
+        return { id: "uploaded-template-header" };
+      }
+      if (url.endsWith("/messages")) {
+        sentPayload = data;
+        return { messages: [{ id: "wamid.template.image" }] };
+      }
+      return {};
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "123456",
+      accessToken: "secret-token",
+    },
+  });
+  service.saveTemplate({
+    name: "promo_image",
+    language: "en_US",
+    category: "marketing",
+    status: "approved",
+    headerType: "image",
+    body: "Hi {{1}}, see the new offer.",
+    variables: ["customer_name"],
+    localDraft: false,
+  });
+
+  const result = await service.sendTemplate({
+    to: "201001112222",
+    templateName: "promo_image",
+    language: "en_US",
+    variables: ["Sara Client"],
+    templateHeaderImagePath: imagePath,
+    templateHeaderImageFilename: "header.png",
+    templateHeaderImageMimeType: "image/png",
+  });
+
+  assert.deepEqual(sentPayload.template.components, [
+    {
+      type: "header",
+      parameters: [
+        { type: "image", image: { id: "uploaded-template-header" } },
+      ],
+    },
+    {
+      type: "body",
+      parameters: [
+        { type: "text", text: "Sara Client" },
+      ],
+    },
+  ]);
+  assert.equal(result.message.type, "template");
+  assert.equal(result.message.media.mediaType, "image");
+  assert.match(result.message.media.localUrl, /^\/api\/whatsapp\/media\//);
+}));
+
+test("invalid Meta template names cannot be marked approved", withoutWhatsappEnv(async () => {
+  const service = makeService();
+
+  assert.throws(() => service.saveTemplate({
+    name: "business app",
+    language: "en_US",
+    status: "approved",
+    body: "Hello",
+  }), /valid Meta template name/);
+  assert.throws(() => service.saveTemplate({
+    name: "123_offer",
+    language: "en_US",
+    status: "approved",
+    body: "Hello",
+  }), /valid Meta template name/);
+
+  const draft = service.saveTemplate({
+    name: "business app",
+    language: "en_US",
+    status: "draft",
+    body: "Hello",
+  });
+
+  assert.equal(draft.status, "draft");
+  assert.equal(draft.localDraft, true);
+}));
+
+test("stale approved templates with invalid Meta names are not campaign sendable", withoutWhatsappEnv(async () => {
+  const tempDir = tempUserData();
+  const service = createWhatsAppCrmService({
+    userDataPath: tempDir,
+    log: { info() {}, warn() {}, error() {} },
+    graphRequest: async () => ({ messages: [{ id: "wamid.should.not_send" }] }),
+    featureFlags: TEST_FEATURE_FLAGS,
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "123456",
+      accessToken: "secret-token",
+    },
+  });
+  const contact = service.saveContact({
+    name: "Sara Client",
+    phone: "+20 100 111 2222",
+    optInStatus: "opted_in",
+  }).contact;
+  const storePath = path.join(tempDir, "whatsapp_crm", "crm.json");
+  const store = JSON.parse(fs.readFileSync(storePath, "utf8"));
+  store.messageTemplates = [{
+    id: "template_business_app_bad",
+    name: "business app",
+    language: "en_US",
+    category: "marketing",
+    status: "approved",
+    body: "Hello",
+    variables: [],
+    localDraft: false,
+  }];
+  fs.writeFileSync(storePath, JSON.stringify(store, null, 2), "utf8");
+
+  const listed = service.listTemplates().find((template) => template.name === "business app");
+  assert.equal(listed.status, "draft");
+  assert.equal(listed.localDraft, true);
+
+  assert.throws(() => service.createCampaign({
+    name: "Bad template",
+    templateName: "business app",
+    language: "en_US",
+    startAt: "2099-01-01T10:00:00.000Z",
+    contactIds: [contact.id],
+  }), /valid Meta template name/);
+}));
+
+test("Meta template translation failures stop remaining campaign recipients", withoutWhatsappEnv(async () => {
+  const sentPayloads = [];
+  const service = makeService({
+    graphRequest: async ({ url, data }) => {
+      if (url.endsWith("/messages")) {
+        sentPayloads.push(data);
+        const err = new Error("(#132001) Template name does not exist in the translation");
+        err.status = 400;
+        err.responseData = {
+          error: {
+            code: 132001,
+            message: "Template name does not exist in the translation",
+          },
+        };
+        throw err;
+      }
+      return {};
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "123456",
+      accessToken: "secret-token",
+    },
+  });
+  service.saveTemplate({
+    name: "customer_greeting",
+    language: "en_US",
+    status: "approved",
+    body: "Hello {{1}}",
+    variables: ["customer_name"],
+    localDraft: false,
+  });
+  const first = service.saveContact({ name: "Aukerja Malaysia", phone: "+60 12 111 2222", optInStatus: "opted_in" }).contact;
+  const second = service.saveContact({ name: "Modeling Agency Kuala Lumpur Malaysia", phone: "+60 12 333 4444", optInStatus: "opted_in" }).contact;
+
+  const campaign = service.createCampaign({
+    name: "Malaysia outreach",
+    templateName: "customer_greeting",
+    language: "en_US",
+    variables: ["{{customer_name}}"],
+    startAt: "2099-01-01T10:00:00.000Z",
+    intervalSeconds: 30,
+    contactIds: [first.id, second.id],
+  });
+  const result = await service.runCampaignNow(campaign.id);
+  const saved = service.getCampaign(campaign.id);
+
+  assert.equal(result.processed, true);
+  assert.equal(sentPayloads.length, 1);
+  assert.equal(saved.status, "completed_with_errors");
+  assert.match(saved.error, /not approved or does not exist.*en_US/i);
+  assert.equal(saved.totals.failed, 1);
+  assert.equal(saved.totals.skipped, 1);
+  assert.equal(saved.recipients[0].status, "failed");
+  assert.equal(saved.recipients[1].status, "skipped");
+  assert.match(saved.recipients[1].error, /Campaign stopped/i);
+}));
+
 test("campaign creation validates local template variable count", withoutWhatsappEnv(async () => {
   const service = makeService();
   service.saveSettings({
@@ -2559,6 +3405,377 @@ test("campaign creation validates local template variable count", withoutWhatsap
     startAt: "2099-01-01T10:00:00.000Z",
     contactIds: [contact.id],
   }), /expects 2 body variables, but 1 was provided/);
+}));
+
+test("syncTemplatesFromMeta imports approved translations and demotes stale local approvals", withoutWhatsappEnv(async () => {
+  const service = makeService({
+    graphRequest: async ({ url }) => {
+      if (url.includes("/phone-123?")) {
+        return { whatsapp_business_account: { id: "waba-123" } };
+      }
+      if (url.includes("/waba-123/message_templates")) {
+        return {
+          data: [
+            {
+              id: "meta-template-1",
+              name: "customer_greeting",
+              language: "en_US",
+              category: "UTILITY",
+              status: "APPROVED",
+              components: [{ type: "BODY", text: "Hello {{1}}" }],
+            },
+          ],
+        };
+      }
+      return {};
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "phone-123",
+      accessToken: "secret-token",
+    },
+  });
+  service.saveTemplate({
+    name: "stale_local_template",
+    language: "en_US",
+    status: "approved",
+    body: "This one is not in Meta.",
+    localDraft: false,
+  });
+
+  const result = await service.syncTemplatesFromMeta();
+  const synced = result.templates.find((template) => template.name === "customer_greeting");
+  const stale = result.templates.find((template) => template.name === "stale_local_template");
+
+  assert.equal(result.synced, 1);
+  assert.equal(result.settings.cloud.wabaId, "waba-123");
+  assert.equal(synced.status, "approved");
+  assert.equal(synced.localDraft, false);
+  assert.deepEqual(synced.variables, ["customer_name"]);
+  assert.equal(stale.status, "draft");
+  assert.equal(stale.localDraft, true);
+}));
+
+test("submitTemplateToMeta creates a Meta review request and stores pending status", withoutWhatsappEnv(async () => {
+  const requests = [];
+  const service = makeService({
+    graphRequest: async ({ method, url, data }) => {
+      requests.push({ method, url, data });
+      if (url.includes("/phone-123?")) {
+        return { whatsapp_business_account: { id: "waba-123" } };
+      }
+      if (method === "POST" && url.includes("/waba-123/message_templates")) {
+        return { id: "meta-template-2", status: "PENDING", category: "UTILITY" };
+      }
+      return {};
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "phone-123",
+      accessToken: "secret-token",
+    },
+  });
+
+  const result = await service.submitTemplateToMeta({
+    name: "follow_up_notice",
+    language: "en-US",
+    category: "utility",
+    body: "Hi {{customer_name}}, your order {{order_number}} is ready.",
+  });
+
+  const createRequest = requests.find((request) => request.method === "POST");
+  assert.equal(createRequest.data.name, "follow_up_notice");
+  assert.equal(createRequest.data.language, "en_US");
+  assert.equal(createRequest.data.category, "UTILITY");
+  assert.equal(createRequest.data.parameter_format, "NAMED");
+  assert.deepEqual(createRequest.data.components, [
+    {
+      type: "BODY",
+      text: "Hi {{customer_name}}, your order {{order_number}} is ready.",
+      example: {
+        body_text_named_params: [
+          { param_name: "customer_name", example: "Ahmed Ali" },
+          { param_name: "order_number", example: "A1001" },
+        ],
+      },
+    },
+  ]);
+  assert.equal(result.template.status, "pending");
+  assert.equal(result.template.localDraft, true);
+  assert.equal(result.template.metaTemplateId, "meta-template-2");
+  assert.equal(result.template.parameterFormat, "named");
+  assert.deepEqual(result.template.variables, ["customer_name", "order_number"]);
+}));
+
+test("submitTemplateToMeta uploads an image header sample and stores it locally", withoutWhatsappEnv(async () => {
+  const tempDir = tempUserData();
+  const imagePath = path.join(tempDir, "header.png");
+  fs.writeFileSync(imagePath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  const requests = [];
+  const service = makeService({
+    graphRequest: async ({ method, url, data, headers }) => {
+      requests.push({ method, url, data, headers });
+      if (url.includes("/phone-123?")) {
+        return { whatsapp_business_account: { id: "waba-123" } };
+      }
+      if (url.includes("/987654321/uploads")) {
+        return { id: "upload:template-header?sig=abc" };
+      }
+      if (url.includes("upload:template-header")) {
+        assert.ok(Buffer.isBuffer(data));
+        assert.equal(headers.Authorization, "OAuth secret-token");
+        return { h: "template-header-handle" };
+      }
+      if (method === "POST" && url.includes("/waba-123/message_templates")) {
+        return { id: "meta-template-image", status: "PENDING", category: "MARKETING" };
+      }
+      return {};
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      metaAppId: "987654321",
+      phoneNumberId: "phone-123",
+      accessToken: "secret-token",
+    },
+  });
+
+  const result = await service.submitTemplateToMeta({
+    name: "promo_image",
+    language: "en_US",
+    category: "marketing",
+    headerType: "image",
+    templateHeaderImagePath: imagePath,
+    templateHeaderImageFilename: "header.png",
+    templateHeaderImageMimeType: "image/png",
+    body: "Hi {{customer_name}}, this offer is ready.",
+  });
+
+  const createRequest = requests.find((request) =>
+    request.method === "POST" && request.url.includes("/waba-123/message_templates")
+  );
+  assert.deepEqual(createRequest.data.components, [
+    {
+      type: "HEADER",
+      format: "IMAGE",
+      example: { header_handle: ["template-header-handle"] },
+    },
+    {
+      type: "BODY",
+      text: "Hi {{customer_name}}, this offer is ready.",
+      example: {
+        body_text_named_params: [
+          { param_name: "customer_name", example: "Ahmed Ali" },
+        ],
+      },
+    },
+  ]);
+  assert.equal(result.template.status, "pending");
+  assert.equal(result.template.header.type, "image");
+  assert.equal(result.template.header.media.filename, "header.png");
+  assert.match(result.template.header.media.localUrl, /^\/api\/whatsapp\/media\//);
+  const stored = service.readStore().messageTemplates.find((template) => template.name === "promo_image");
+  assert.ok(fs.existsSync(stored.header.media.localPath));
+}));
+
+test("submitTemplateToMeta image headers require Meta App ID before upload", withoutWhatsappEnv(async () => {
+  const tempDir = tempUserData();
+  const imagePath = path.join(tempDir, "header.png");
+  fs.writeFileSync(imagePath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  let graphCalls = 0;
+  const service = makeService({
+    graphRequest: async () => {
+      graphCalls += 1;
+      return {};
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "phone-123",
+      accessToken: "secret-token",
+    },
+  });
+
+  await assert.rejects(
+    service.submitTemplateToMeta({
+      name: "promo_image",
+      language: "en_US",
+      category: "marketing",
+      headerType: "image",
+      templateHeaderImagePath: imagePath,
+      templateHeaderImageFilename: "header.png",
+      templateHeaderImageMimeType: "image/png",
+      body: "Hi {{customer_name}}, this offer is ready.",
+    }),
+    /Meta App ID is required to upload template header image/
+  );
+  assert.equal(graphCalls, 0);
+}));
+
+test("submitTemplateToMeta keeps numbered placeholders positional", withoutWhatsappEnv(async () => {
+  const requests = [];
+  const service = makeService({
+    graphRequest: async ({ method, url, data }) => {
+      requests.push({ method, url, data });
+      if (url.includes("/phone-123?")) {
+        return { whatsapp_business_account: { id: "waba-123" } };
+      }
+      if (method === "POST" && url.includes("/waba-123/message_templates")) {
+        return { id: "meta-template-positional", status: "PENDING", category: "MARKETING" };
+      }
+      return {};
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "phone-123",
+      accessToken: "secret-token",
+    },
+  });
+
+  const result = await service.submitTemplateToMeta({
+    name: "numbered_offer",
+    language: "en_US",
+    category: "marketing",
+    body: "Hi {{1}}, save {{2}} today.",
+    variables: ["customer_name", "discount"],
+  });
+
+  const createRequest = requests.find((request) => request.method === "POST");
+  assert.equal(createRequest.data.parameter_format, "POSITIONAL");
+  assert.deepEqual(createRequest.data.components, [
+    {
+      type: "BODY",
+      text: "Hi {{1}}, save {{2}} today.",
+      example: { body_text: [["Ahmed Ali", "Sample 2"]] },
+    },
+  ]);
+  assert.equal(result.template.parameterFormat, "positional");
+  assert.deepEqual(result.template.variables, ["customer_name", "discount"]);
+}));
+
+test("submitTemplateToMeta normalizes English label for no-variable marketing templates", withoutWhatsappEnv(async () => {
+  const requests = [];
+  const service = makeService({
+    graphRequest: async ({ method, url, data }) => {
+      requests.push({ method, url, data });
+      if (url.includes("/phone-123?")) {
+        return { whatsapp_business_account: { id: "waba-123" } };
+      }
+      if (method === "POST" && url.includes("/waba-123/message_templates")) {
+        return { id: "meta-template-business-app", status: "PENDING", category: "MARKETING" };
+      }
+      return {};
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "phone-123",
+      accessToken: "secret-token",
+    },
+  });
+
+  const result = await service.submitTemplateToMeta({
+    name: "business_app",
+    language: "English",
+    category: "marketing",
+    body: "Business Finder App is ready. Get the app here: https://veilminer.online/businessapp",
+  });
+
+  const createRequest = requests.find((request) => request.method === "POST");
+  assert.equal(createRequest.data.language, "en_US");
+  assert.equal(createRequest.data.category, "MARKETING");
+  assert.equal(createRequest.data.parameter_format, undefined);
+  assert.deepEqual(createRequest.data.components, [
+    {
+      type: "BODY",
+      text: "Business Finder App is ready. Get the app here: https://veilminer.online/businessapp",
+    },
+  ]);
+  assert.equal(result.template.language, "en_US");
+  assert.deepEqual(result.template.variables, []);
+}));
+
+test("submitTemplateToMeta rejects oversized bodies before Graph calls", withoutWhatsappEnv(async () => {
+  const requests = [];
+  const service = makeService({
+    graphRequest: async (request) => {
+      requests.push(request);
+      return {};
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      wabaId: "waba-123",
+      accessToken: "secret-token",
+    },
+  });
+
+  await assert.rejects(() => service.submitTemplateToMeta({
+    name: "business_app",
+    language: "English",
+    category: "marketing",
+    body: "A".repeat(1025),
+  }), /Template body is 1025 characters/);
+
+  assert.equal(requests.length, 0);
+}));
+
+test("template status webhooks update submitted templates to approved", withoutWhatsappEnv(async () => {
+  const service = makeService({
+    graphRequest: async ({ method, url }) => {
+      if (url.includes("/phone-123?")) {
+        return { whatsapp_business_account: { id: "waba-123" } };
+      }
+      if (method === "POST" && url.includes("/waba-123/message_templates")) {
+        return { id: "meta-template-3", status: "PENDING", category: "UTILITY" };
+      }
+      return {};
+    },
+  });
+  service.saveSettings({
+    mode: "cloud_api",
+    cloud: {
+      phoneNumberId: "phone-123",
+      accessToken: "secret-token",
+    },
+  });
+  await service.submitTemplateToMeta({
+    name: "status_update_notice",
+    language: "en_US",
+    category: "utility",
+    body: "Hello {{customer_name}}",
+  });
+
+  const result = await service.handleWebhookPayload({
+    entry: [{
+      id: "waba-123",
+      changes: [{
+        field: "message_template_status_update",
+        value: {
+          event: "APPROVED",
+          message_template_id: "meta-template-3",
+          message_template_name: "status_update_notice",
+          message_template_language: "en-US",
+        },
+      }],
+    }],
+  });
+  const template = service.listTemplates().find((row) => row.name === "status_update_notice");
+
+  assert.equal(result.templateStatusEvents, 1);
+  assert.equal(result.templateUpdates, 1);
+  assert.equal(template.status, "approved");
+  assert.equal(template.localDraft, false);
 }));
 
 test("simple approved templates auto-fill variable labels", withoutWhatsappEnv(async () => {

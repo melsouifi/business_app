@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VeilMiner Feature Overview</title>
+  <title>VeilMiner Feature Guide</title>
   <style>
     @page {
       size: A4 landscape;
-      margin: 9mm 10mm 12mm;
+      margin: 7mm 8mm 9mm;
     }
     * { box-sizing: border-box; }
     html, body { margin: 0; padding: 0; }
@@ -15,11 +15,16 @@
       color: #122033;
       background: #eef5f8;
       font-family: Arial, "Segoe UI", sans-serif;
-      font-size: 10.5pt;
+      font-size: 10.2pt;
       line-height: 1.45;
     }
     .page {
-      min-height: 186mm;
+      height: 194mm;
+      min-height: 194mm;
+      max-height: 194mm;
+      overflow: hidden;
+      break-inside: avoid;
+      page-break-inside: avoid;
       break-after: page;
       page-break-after: always;
     }
@@ -28,197 +33,123 @@
       page-break-after: auto;
     }
     h1, h2, p { margin: 0; }
-    .cover {
-      display: grid;
-      place-items: center;
-      text-align: center;
-    }
-    .cover h1 {
-      color: #0f172a;
-      font-size: 42pt;
-      line-height: 1;
-      font-weight: 900;
-      letter-spacing: 0;
-    }
-    .cover-copy {
-      padding: 9mm 7mm;
-      background: #ffffff;
-      border: 1px solid #d4e2ec;
-      border-left: 5px solid #0f8b55;
-      border-radius: 8px;
-      box-shadow: 0 14px 34px rgba(15, 23, 42, 0.1);
-    }
-    .cover-copy p {
-      color: #0f8b55;
-      font-size: 8.5pt;
-      font-weight: 900;
-      text-transform: uppercase;
-    }
-    .cover-copy h1 {
-      margin-top: 5mm;
-      color: #0f172a;
-      font-size: 36pt;
-      line-height: 0.98;
-      font-weight: 900;
-      letter-spacing: 0;
-    }
-    .cover-copy h2 {
-      margin-top: 3mm;
-      color: #334155;
-      font-size: 18pt;
-      line-height: 1.1;
-      font-weight: 800;
-      letter-spacing: 0;
-    }
-    .cover-image,
     .shot {
       margin: 0;
-      padding: 2.4mm;
+      padding: 2mm;
       background: #ffffff;
       border: 1px solid #d4e2ec;
       border-radius: 8px;
       overflow: hidden;
     }
-    .cover-image img {
-      display: block;
-      width: 100%;
-      max-height: 145mm;
-      object-fit: contain;
-      border: 1px solid #e5edf4;
-      border-radius: 5px;
-    }
     .feature-page {
       display: grid;
       grid-template-rows: auto 1fr;
-      gap: 5mm;
+      gap: 4mm;
     }
     .feature-head {
       display: flex;
       align-items: center;
-      gap: 5mm;
-      padding-bottom: 3mm;
+      gap: 4mm;
+      padding-bottom: 2.4mm;
       border-bottom: 2px solid #d5e3ee;
     }
     .feature-head span {
-      width: 13mm;
-      height: 13mm;
+      min-width: 18mm;
+      height: 12mm;
+      padding: 0 2.5mm;
       display: grid;
       place-items: center;
       color: #ffffff;
       background: #0f8b55;
       border-radius: 8px;
-      font-size: 13pt;
+      font-size: 11.5pt;
       font-weight: 900;
     }
     .feature-head p {
       color: #0f8b55;
-      font-size: 8pt;
+      font-size: 7.5pt;
       font-weight: 900;
       text-transform: uppercase;
     }
     .feature-head h1 {
       margin-top: 1mm;
       color: #0f172a;
-      font-size: 24pt;
+      font-size: 21pt;
       line-height: 1;
       font-weight: 900;
       letter-spacing: 0;
     }
     .feature-body {
       display: grid;
-      grid-template-columns: 62mm minmax(0, 1fr);
-      gap: 6mm;
+      grid-template-columns: 52mm minmax(0, 1fr);
+      gap: 5mm;
       align-items: stretch;
+      min-height: 0;
     }
     .feature-text {
-      padding: 5mm;
+      padding: 4.2mm;
       background: #ffffff;
       border: 1px solid #d4e2ec;
       border-left: 5px solid #0f8b55;
       border-radius: 8px;
-      align-self: start;
+      align-self: stretch;
+      display: flex;
+      flex-direction: column;
       box-shadow: 0 8px 22px rgba(15, 23, 42, 0.06);
     }
     .feature-text h2 {
       color: #122033;
-      font-size: 14pt;
+      font-size: 12.4pt;
       line-height: 1.22;
       font-weight: 900;
       letter-spacing: 0;
     }
     .feature-text ul {
-      margin: 6mm 0 0;
-      padding-left: 5mm;
+      margin: 5mm 0 0;
+      padding-left: 4.5mm;
     }
     .feature-text li {
-      margin-bottom: 3mm;
+      margin-bottom: 2.4mm;
       color: #4b5d72;
-      font-size: 10.3pt;
+      font-size: 8.9pt;
       line-height: 1.35;
       font-weight: 700;
     }
-    .gallery {
-      display: grid;
-      gap: 3mm;
-      min-width: 0;
-    }
-    .gallery.two {
-      grid-template-columns: 1fr;
-      grid-template-rows: 1fr 1fr;
-    }
-    .gallery.three {
-      grid-template-columns: 1fr 1fr;
-      grid-template-rows: 1fr 1fr;
-    }
-    .gallery.three .shot-1 {
-      grid-column: 1 / span 2;
-    }
-    .gallery.four {
-      grid-template-columns: 1fr 1fr;
-      grid-template-rows: 1fr 1fr;
-    }
-    .gallery.five {
-      grid-template-columns: 1fr 1fr;
-      grid-template-rows: 48mm 48mm 48mm;
-    }
-    .gallery.five .shot-1 {
-      grid-column: 1 / span 2;
+    .screen-note {
+      margin-top: auto;
+      padding-top: 5mm;
+      color: #0f8b55;
+      font-size: 8pt;
+      font-weight: 900;
+      text-transform: uppercase;
     }
     .shot {
       min-height: 0;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
       box-shadow: 0 8px 20px rgba(15, 23, 42, 0.05);
     }
     .shot img {
       display: block;
       width: 100%;
       height: 100%;
-      min-height: 64mm;
-      max-height: 75mm;
       object-fit: contain;
       object-position: center center;
       border: 1px solid #e5edf4;
       border-radius: 5px;
       background: #f8fafc;
     }
-    .gallery.three .shot-1 img {
-      min-height: 64mm;
-      max-height: 75mm;
-    }
-    .gallery.five .shot-1 img {
-      min-height: 0;
-      max-height: none;
-    }
-    .gallery.five .shot img {
-      min-height: 0;
-      max-height: none;
-    }
     @media screen {
       body { padding: 24px; }
       .page {
         width: 297mm;
+        height: 210mm;
         min-height: 210mm;
+        max-height: 210mm;
         margin: 0 auto 22px;
-        padding: 9mm 10mm 12mm;
+        padding: 7mm 8mm 9mm;
         background: #eef5f8;
         box-shadow: 0 16px 48px rgba(15, 23, 42, 0.16);
       }
@@ -227,16 +158,10 @@
 </head>
 <body>
   
-    <section class="page cover">
-      <h1>Business Finder App</h1>
-    </section>
-  
-  
     <section class="page feature-page">
       <header class="feature-head">
-        <span>01</span>
+        <span>01.1</span>
         <div>
-          <p>Lead Discovery</p>
           <h1>Find Locations - Search</h1>
         </div>
       </header>
@@ -245,27 +170,34 @@
           <h2>Start a Google Maps business search and choose the target country, states, and cities.</h2>
           <ul><li>Search by keyword, country, state, and city.</li><li>Choose English results if needed.</li><li>Enable email and social link scraping.</li><li>Track progress while the scraper is running.</li></ul>
         </aside>
-        
-    <div class="gallery two">
-      
-        <figure class="shot shot-1">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/find-locations/findlocation-1.png" alt="Feature screenshot 1" />
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/find-locations/findlocation-1.png" alt="Find Locations - Search" />
         </figure>
-      
-        <figure class="shot shot-2">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/find-locations/findlocation-2.png" alt="Feature screenshot 2" />
-        </figure>
-      
-    </div>
-  
       </main>
     </section>
   
     <section class="page feature-page">
       <header class="feature-head">
-        <span>02</span>
+        <span>01.2</span>
         <div>
-          <p>Lead Discovery</p>
+          <h1>Find Locations - Search</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Start a Google Maps business search and choose the target country, states, and cities.</h2>
+          <ul><li>Search by keyword, country, state, and city.</li><li>Choose English results if needed.</li><li>Enable email and social link scraping.</li><li>Track progress while the scraper is running.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/find-locations/findlocation-2.png" alt="Find Locations - Search" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>02.1</span>
+        <div>
           <h1>Find Locations - Results</h1>
         </div>
       </header>
@@ -274,27 +206,34 @@
           <h2>Review the businesses found by the scraper and export the final list.</h2>
           <ul><li>Search and filter collected businesses.</li><li>View business details, emails, and social links.</li><li>Export results to Excel or JSON.</li></ul>
         </aside>
-        
-    <div class="gallery two">
-      
-        <figure class="shot shot-1">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/find-locations/findlocation-3.png" alt="Feature screenshot 1" />
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/find-locations/findlocation-3.png" alt="Find Locations - Results" />
         </figure>
-      
-        <figure class="shot shot-2">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/find-locations/findlocation-4.png" alt="Feature screenshot 2" />
-        </figure>
-      
-    </div>
-  
       </main>
     </section>
   
     <section class="page feature-page">
       <header class="feature-head">
-        <span>03</span>
+        <span>02.2</span>
         <div>
-          <p>Facebook Leads</p>
+          <h1>Find Locations - Results</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Review the businesses found by the scraper and export the final list.</h2>
+          <ul><li>Search and filter collected businesses.</li><li>View business details, emails, and social links.</li><li>Export results to Excel or JSON.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/find-locations/findlocation-4.png" alt="Find Locations - Results" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>03.1</span>
+        <div>
           <h1>Facebook Page Search</h1>
         </div>
       </header>
@@ -303,31 +242,52 @@
           <h2>Search Facebook pages and save useful business contact details.</h2>
           <ul><li>Use a saved Facebook session.</li><li>Search by keyword, country, and city.</li><li>Filter pages by contact details or page signals.</li><li>Export page results as CSV or JSON.</li></ul>
         </aside>
-        
-    <div class="gallery three">
-      
-        <figure class="shot shot-1">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-pages/fb-p-1.png" alt="Feature screenshot 1" />
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-pages/fb-p-1.png" alt="Facebook Page Search" />
         </figure>
-      
-        <figure class="shot shot-2">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-pages/fb-p-2.png" alt="Feature screenshot 2" />
-        </figure>
-      
-        <figure class="shot shot-3">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-pages/fb-p-3.png" alt="Feature screenshot 3" />
-        </figure>
-      
-    </div>
-  
       </main>
     </section>
   
     <section class="page feature-page">
       <header class="feature-head">
-        <span>04</span>
+        <span>03.2</span>
         <div>
-          <p>Email Outreach</p>
+          <h1>Facebook Page Search</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Search Facebook pages and save useful business contact details.</h2>
+          <ul><li>Use a saved Facebook session.</li><li>Search by keyword, country, and city.</li><li>Filter pages by contact details or page signals.</li><li>Export page results as CSV or JSON.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-pages/fb-p-2.png" alt="Facebook Page Search" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>03.3</span>
+        <div>
+          <h1>Facebook Page Search</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Search Facebook pages and save useful business contact details.</h2>
+          <ul><li>Use a saved Facebook session.</li><li>Search by keyword, country, and city.</li><li>Filter pages by contact details or page signals.</li><li>Export page results as CSV or JSON.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-pages/fb-p-3.png" alt="Facebook Page Search" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>04.1</span>
+        <div>
           <h1>Email Bulk Sender</h1>
         </div>
       </header>
@@ -336,27 +296,34 @@
           <h2>Send bulk emails using SMTP, manual recipients, Excel lists, attachments, and HTML email templates.</h2>
           <ul><li>Save SMTP email credentials for sending.</li><li>Add recipients manually or upload an Excel file.</li><li>Attach files when needed.</li><li>Write the email body with HTML formatting and templates.</li></ul>
         </aside>
-        
-    <div class="gallery two">
-      
-        <figure class="shot shot-1">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/emails/5.png" alt="Feature screenshot 1" />
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/emails/5.png" alt="Email Bulk Sender" />
         </figure>
-      
-        <figure class="shot shot-2">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/emails/6.png" alt="Feature screenshot 2" />
-        </figure>
-      
-    </div>
-  
       </main>
     </section>
   
     <section class="page feature-page">
       <header class="feature-head">
-        <span>05</span>
+        <span>04.2</span>
         <div>
-          <p>Facebook Groups</p>
+          <h1>Email Bulk Sender</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Send bulk emails using SMTP, manual recipients, Excel lists, attachments, and HTML email templates.</h2>
+          <ul><li>Save SMTP email credentials for sending.</li><li>Add recipients manually or upload an Excel file.</li><li>Attach files when needed.</li><li>Write the email body with HTML formatting and templates.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/emails/6.png" alt="Email Bulk Sender" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>05.1</span>
+        <div>
           <h1>Facebook Group Members</h1>
         </div>
       </header>
@@ -365,31 +332,52 @@
           <h2>Collect group members and prepare a clean list before messaging.</h2>
           <ul><li>Scrape members from a group URL.</li><li>Control max members, scrolls, and pause time.</li><li>Watch the member count while scraping.</li><li>Export, review, and remove duplicates.</li></ul>
         </aside>
-        
-    <div class="gallery three">
-      
-        <figure class="shot shot-1">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-1.png" alt="Feature screenshot 1" />
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-1.png" alt="Facebook Group Members" />
         </figure>
-      
-        <figure class="shot shot-2">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-2.png" alt="Feature screenshot 2" />
-        </figure>
-      
-        <figure class="shot shot-3">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-3.png" alt="Feature screenshot 3" />
-        </figure>
-      
-    </div>
-  
       </main>
     </section>
   
     <section class="page feature-page">
       <header class="feature-head">
-        <span>06</span>
+        <span>05.2</span>
         <div>
-          <p>Facebook Groups</p>
+          <h1>Facebook Group Members</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Collect group members and prepare a clean list before messaging.</h2>
+          <ul><li>Scrape members from a group URL.</li><li>Control max members, scrolls, and pause time.</li><li>Watch the member count while scraping.</li><li>Export, review, and remove duplicates.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-2.png" alt="Facebook Group Members" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>05.3</span>
+        <div>
+          <h1>Facebook Group Members</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Collect group members and prepare a clean list before messaging.</h2>
+          <ul><li>Scrape members from a group URL.</li><li>Control max members, scrolls, and pause time.</li><li>Watch the member count while scraping.</li><li>Export, review, and remove duplicates.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-3.png" alt="Facebook Group Members" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>06.1</span>
+        <div>
           <h1>Facebook Group List</h1>
         </div>
       </header>
@@ -398,27 +386,34 @@
           <h2>Review the collected members and choose who will receive the message.</h2>
           <ul><li>Export the member list to Excel.</li><li>Select a start and end range.</li><li>Review names and profile links.</li><li>Remove duplicate profiles before sending.</li></ul>
         </aside>
-        
-    <div class="gallery two">
-      
-        <figure class="shot shot-1">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-4.png" alt="Feature screenshot 1" />
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-4.png" alt="Facebook Group List" />
         </figure>
-      
-        <figure class="shot shot-2">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-8.png" alt="Feature screenshot 2" />
-        </figure>
-      
-    </div>
-  
       </main>
     </section>
   
     <section class="page feature-page">
       <header class="feature-head">
-        <span>07</span>
+        <span>06.2</span>
         <div>
-          <p>Facebook Outreach</p>
+          <h1>Facebook Group List</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Review the collected members and choose who will receive the message.</h2>
+          <ul><li>Export the member list to Excel.</li><li>Select a start and end range.</li><li>Review names and profile links.</li><li>Remove duplicate profiles before sending.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-8.png" alt="Facebook Group List" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>07.1</span>
+        <div>
           <h1>Facebook Group Messaging</h1>
         </div>
       </header>
@@ -427,35 +422,70 @@
           <h2>Send personalized Facebook messages with media, delays, and campaign tracking.</h2>
           <ul><li>Write a simple message and use name fields.</li><li>Attach images or videos when needed.</li><li>Set random delay between messages.</li><li>Track sent, failed, skipped, and final results.</li></ul>
         </aside>
-        
-    <div class="gallery four">
-      
-        <figure class="shot shot-1">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-5.png" alt="Feature screenshot 1" />
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-5.png" alt="Facebook Group Messaging" />
         </figure>
-      
-        <figure class="shot shot-2">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-6.png" alt="Feature screenshot 2" />
-        </figure>
-      
-        <figure class="shot shot-3">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-7.png" alt="Feature screenshot 3" />
-        </figure>
-      
-        <figure class="shot shot-4">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-9.png" alt="Feature screenshot 4" />
-        </figure>
-      
-    </div>
-  
       </main>
     </section>
   
     <section class="page feature-page">
       <header class="feature-head">
-        <span>08</span>
+        <span>07.2</span>
         <div>
-          <p>WhatsApp Outreach</p>
+          <h1>Facebook Group Messaging</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Send personalized Facebook messages with media, delays, and campaign tracking.</h2>
+          <ul><li>Write a simple message and use name fields.</li><li>Attach images or videos when needed.</li><li>Set random delay between messages.</li><li>Track sent, failed, skipped, and final results.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-6.png" alt="Facebook Group Messaging" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>07.3</span>
+        <div>
+          <h1>Facebook Group Messaging</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Send personalized Facebook messages with media, delays, and campaign tracking.</h2>
+          <ul><li>Write a simple message and use name fields.</li><li>Attach images or videos when needed.</li><li>Set random delay between messages.</li><li>Track sent, failed, skipped, and final results.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-7.png" alt="Facebook Group Messaging" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>07.4</span>
+        <div>
+          <h1>Facebook Group Messaging</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Send personalized Facebook messages with media, delays, and campaign tracking.</h2>
+          <ul><li>Write a simple message and use name fields.</li><li>Attach images or videos when needed.</li><li>Set random delay between messages.</li><li>Track sent, failed, skipped, and final results.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/fb-group/fb-g-9.png" alt="Facebook Group Messaging" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>08.1</span>
+        <div>
           <h1>WhatsApp Bulk Sender - Setup</h1>
         </div>
       </header>
@@ -464,31 +494,52 @@
           <h2>Load WhatsApp chats, select contacts, and prepare the message content.</h2>
           <ul><li>Load previous WhatsApp chats and contact lists.</li><li>Upload Excel files or enter numbers manually.</li><li>Attach images, videos, PDFs, or documents.</li><li>Write and verify the message before sending.</li></ul>
         </aside>
-        
-    <div class="gallery three">
-      
-        <figure class="shot shot-1">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-send/ws-send-1.png" alt="Feature screenshot 1" />
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-send/ws-send-1.png" alt="WhatsApp Bulk Sender - Setup" />
         </figure>
-      
-        <figure class="shot shot-2">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-send/ws-send-2.png" alt="Feature screenshot 2" />
-        </figure>
-      
-        <figure class="shot shot-3">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-send/ws-send-3.png" alt="Feature screenshot 3" />
-        </figure>
-      
-    </div>
-  
       </main>
     </section>
   
     <section class="page feature-page">
       <header class="feature-head">
-        <span>09</span>
+        <span>08.2</span>
         <div>
-          <p>WhatsApp Outreach</p>
+          <h1>WhatsApp Bulk Sender - Setup</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Load WhatsApp chats, select contacts, and prepare the message content.</h2>
+          <ul><li>Load previous WhatsApp chats and contact lists.</li><li>Upload Excel files or enter numbers manually.</li><li>Attach images, videos, PDFs, or documents.</li><li>Write and verify the message before sending.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-send/ws-send-2.png" alt="WhatsApp Bulk Sender - Setup" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>08.3</span>
+        <div>
+          <h1>WhatsApp Bulk Sender - Setup</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Load WhatsApp chats, select contacts, and prepare the message content.</h2>
+          <ul><li>Load previous WhatsApp chats and contact lists.</li><li>Upload Excel files or enter numbers manually.</li><li>Attach images, videos, PDFs, or documents.</li><li>Write and verify the message before sending.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-send/ws-send-3.png" alt="WhatsApp Bulk Sender - Setup" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>09.1</span>
+        <div>
           <h1>WhatsApp Bulk Sender - Results</h1>
         </div>
       </header>
@@ -497,27 +548,34 @@
           <h2>Check delivery logs and save the final campaign result.</h2>
           <ul><li>See which numbers were sent successfully.</li><li>Identify numbers not found on WhatsApp.</li><li>Export final sent and failed results.</li></ul>
         </aside>
-        
-    <div class="gallery two">
-      
-        <figure class="shot shot-1">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-send/ws-send-4.png" alt="Feature screenshot 1" />
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-send/ws-send-4.png" alt="WhatsApp Bulk Sender - Results" />
         </figure>
-      
-        <figure class="shot shot-2">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-send/ws-send-5.png" alt="Feature screenshot 2" />
-        </figure>
-      
-    </div>
-  
       </main>
     </section>
   
     <section class="page feature-page">
       <header class="feature-head">
-        <span>10</span>
+        <span>09.2</span>
         <div>
-          <p>CRM</p>
+          <h1>WhatsApp Bulk Sender - Results</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Check delivery logs and save the final campaign result.</h2>
+          <ul><li>See which numbers were sent successfully.</li><li>Identify numbers not found on WhatsApp.</li><li>Export final sent and failed results.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-send/ws-send-5.png" alt="WhatsApp Bulk Sender - Results" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>10.1</span>
+        <div>
           <h1>WhatsApp CRM Inbox</h1>
         </div>
       </header>
@@ -526,31 +584,52 @@
           <h2>Manage WhatsApp Cloud API conversations and contacts from one workspace.</h2>
           <ul><li>Reply from the team inbox.</li><li>Update stage, agent, tags, and follow-up date.</li><li>Manage and export contacts.</li><li>Open chats directly from the contact list.</li></ul>
         </aside>
-        
-    <div class="gallery three">
-      
-        <figure class="shot shot-1">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-crm/ws-crm-1.png" alt="Feature screenshot 1" />
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-crm/ws-crm-1.png" alt="WhatsApp CRM Inbox" />
         </figure>
-      
-        <figure class="shot shot-2">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-crm/ws-crm-2.png" alt="Feature screenshot 2" />
-        </figure>
-      
-        <figure class="shot shot-3">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-crm/ws-crm-3.png" alt="Feature screenshot 3" />
-        </figure>
-      
-    </div>
-  
       </main>
     </section>
   
     <section class="page feature-page">
       <header class="feature-head">
-        <span>11</span>
+        <span>10.2</span>
         <div>
-          <p>CRM</p>
+          <h1>WhatsApp CRM Inbox</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Manage WhatsApp Cloud API conversations and contacts from one workspace.</h2>
+          <ul><li>Reply from the team inbox.</li><li>Update stage, agent, tags, and follow-up date.</li><li>Manage and export contacts.</li><li>Open chats directly from the contact list.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-crm/ws-crm-2.png" alt="WhatsApp CRM Inbox" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>10.3</span>
+        <div>
+          <h1>WhatsApp CRM Inbox</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Manage WhatsApp Cloud API conversations and contacts from one workspace.</h2>
+          <ul><li>Reply from the team inbox.</li><li>Update stage, agent, tags, and follow-up date.</li><li>Manage and export contacts.</li><li>Open chats directly from the contact list.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-crm/ws-crm-3.png" alt="WhatsApp CRM Inbox" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>11.1</span>
+        <div>
           <h1>WhatsApp CRM Campaigns</h1>
         </div>
       </header>
@@ -559,27 +638,34 @@
           <h2>Build direct message campaigns and choose the campaign audience.</h2>
           <ul><li>Create direct message campaigns with pacing.</li><li>Import numbers or use selected contacts.</li><li>Preview the message before sending.</li><li>Monitor the delivery queue.</li></ul>
         </aside>
-        
-    <div class="gallery two">
-      
-        <figure class="shot shot-1">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-crm/ws-crm-4.png" alt="Feature screenshot 1" />
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-crm/ws-crm-4.png" alt="WhatsApp CRM Campaigns" />
         </figure>
-      
-        <figure class="shot shot-2">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-crm/ws-crm-5.png" alt="Feature screenshot 2" />
-        </figure>
-      
-    </div>
-  
       </main>
     </section>
   
     <section class="page feature-page">
       <header class="feature-head">
-        <span>12</span>
+        <span>11.2</span>
         <div>
-          <p>CRM</p>
+          <h1>WhatsApp CRM Campaigns</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Build direct message campaigns and choose the campaign audience.</h2>
+          <ul><li>Create direct message campaigns with pacing.</li><li>Import numbers or use selected contacts.</li><li>Preview the message before sending.</li><li>Monitor the delivery queue.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-crm/ws-crm-5.png" alt="WhatsApp CRM Campaigns" />
+        </figure>
+      </main>
+    </section>
+  
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>12.1</span>
+        <div>
           <h1>WhatsApp CRM Reports</h1>
         </div>
       </header>
@@ -588,19 +674,27 @@
           <h2>Check message performance and WhatsApp Cloud API account health.</h2>
           <ul><li>Review conversations, contacts, sent, received, and failed messages.</li><li>Check messaging limit and remaining quota.</li><li>Confirm quality rating, phone status, and account mode.</li></ul>
         </aside>
-        
-    <div class="gallery two">
-      
-        <figure class="shot shot-1">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-crm/ws-crm-6.png" alt="Feature screenshot 1" />
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-crm/ws-crm-6.png" alt="WhatsApp CRM Reports" />
         </figure>
-      
-        <figure class="shot shot-2">
-          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-crm/ws-crm-7.png" alt="Feature screenshot 2" />
-        </figure>
-      
-    </div>
+      </main>
+    </section>
   
+    <section class="page feature-page">
+      <header class="feature-head">
+        <span>12.2</span>
+        <div>
+          <h1>WhatsApp CRM Reports</h1>
+        </div>
+      </header>
+      <main class="feature-body">
+        <aside class="feature-text">
+          <h2>Check message performance and WhatsApp Cloud API account health.</h2>
+          <ul><li>Review conversations, contacts, sent, received, and failed messages.</li><li>Check messaging limit and remaining quota.</li><li>Confirm quality rating, phone status, and account mode.</li></ul>
+        </aside>
+        <figure class="shot primary-shot">
+          <img src="file:///C:/Users/Office/Desktop/lastapp_media/ws-crm/ws-crm-7.png" alt="WhatsApp CRM Reports" />
+        </figure>
       </main>
     </section>
   

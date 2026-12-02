@@ -173,6 +173,10 @@ async function routeApi({ service, req, res, parsedUrl }) {
     return sendJson(res, 200, { success: true, webhookHealth: service.webhookHealth() });
   }
 
+  if (method === "GET" && parsedUrl.pathname === "/api/whatsapp/delivery-diagnostics") {
+    return sendJson(res, 200, { success: true, deliveryDiagnostics: service.getDeliveryDiagnostics(Object.fromEntries(parsedUrl.searchParams.entries())) });
+  }
+
   if (method === "POST" && parsedUrl.pathname === "/api/whatsapp/webhook-check") {
     const result = await service.checkWebhookReachability();
     return sendJson(res, 200, result);
@@ -285,6 +289,15 @@ async function routeApi({ service, req, res, parsedUrl }) {
 
   if (method === "GET" && parsedUrl.pathname === "/api/whatsapp/templates") {
     return sendJson(res, 200, { success: true, templates: service.listTemplates() });
+  }
+
+  if (method === "POST" && parsedUrl.pathname === "/api/whatsapp/templates/sync") {
+    return sendJson(res, 200, await service.syncTemplatesFromMeta());
+  }
+
+  if (method === "POST" && parsedUrl.pathname === "/api/whatsapp/templates/submit") {
+    const body = await readJsonBody(req);
+    return sendJson(res, 200, await service.submitTemplateToMeta(body));
   }
 
   if (method === "POST" && parsedUrl.pathname === "/api/whatsapp/templates") {

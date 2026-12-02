@@ -25,15 +25,10 @@
 <script>
 import {
     auth,
-    db,
     signInWithEmailAndPassword,
-    createUserWithEmailAndPassword,
-    doc,
-    getDoc,
-    setDoc,
-    serverTimestamp,
+    onAuthStateChanged,
 } from "../firebase.js";
-import { onAuthStateChanged } from "../firebase.js";
+import { ensureTrialUserDoc } from "../services/trialUsageService";
 
 export default {
     data() {
@@ -69,22 +64,7 @@ export default {
         },
 
         async ensureUserDoc(user) {
-            const userRef = doc(db, "users", user.uid);
-            const snap = await getDoc(userRef);
-
-            if (!snap.exists()) {
-                const now = new Date();
-                const expires = new Date(now);
-                expires.setDate(now.getDate() + 3); // 3-day trial
-
-                await setDoc(userRef, {
-                    email: user.email,
-                    createdAt: serverTimestamp(),
-                    trialUsedCount: 0,
-                    trialExpiresAt: expires.toISOString(),
-                    paid: false,
-                });
-            }
+            await ensureTrialUserDoc(user);
         },
 
         // Optional signup handler

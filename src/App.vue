@@ -27,13 +27,19 @@
         </div>
 
         <h1 v-if="showAppTitle" class="app-title text-4xl mb-5">Business Finder App</h1>
+        <TrialUsagePanel v-if="showTrialUsagePanel" />
         <router-view></router-view>
+        <LifetimeOfferModal />
+        <TrialUpgradeModal />
     </div>
 </template>
 
 <script setup>
 import { computed, ref } from "vue";
 import { useRoute } from "vue-router";
+import LifetimeOfferModal from "./components/LifetimeOfferModal.vue";
+import TrialUsagePanel from "./components/TrialUsagePanel.vue";
+import TrialUpgradeModal from "./components/TrialUpgradeModal.vue";
 import {
     auth,
     db,
@@ -49,6 +55,9 @@ const helpStatus = ref("");
 const isFullWorkspaceRoute = computed(() => route.path === "/whatsapp-crm");
 const showHelpButton = computed(() => !isFullWorkspaceRoute.value);
 const showAppTitle = computed(() => route.path !== "/home" && !isFullWorkspaceRoute.value);
+const showTrialUsagePanel = computed(() =>
+    !["/login", "/payment", "/current-data-view"].includes(route.path) && !isFullWorkspaceRoute.value
+);
 
 function openHelp() {
     helpMessage.value = "";

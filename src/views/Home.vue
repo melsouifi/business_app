@@ -46,6 +46,12 @@
                 </button>
             </router-link>
 
+            <router-link to="/facebook-marketplace" class="action-link">
+                <button class="action-btn">
+                    <i class="fas fa-store"></i> <span>Facebook Marketplace</span>
+                </button>
+            </router-link>
+
             <router-link to="/send-emails" class="action-link">
                 <button class="action-btn">
                     <i class="fas fa-envelope"></i> <span>Send Emails</span>
@@ -79,9 +85,8 @@
 
 <script setup>
 import { onMounted, ref } from "vue";
-import { doc, getDoc, updateDoc, serverTimestamp } from "firebase/firestore";
-import { auth, db } from "../firebase";
 import { useRouter } from "vue-router";
+import { formatMalaysiaDateTime, getUsage } from "../services/trialUsageService";
 
 const router = useRouter();
 const accessMessage = ref("");
@@ -92,50 +97,29 @@ onMounted(() => {
 });
 
 async function checkAccess() {
-    const user = auth.currentUser;
-    if (!user) return router.push("/login");
-
-    const userRef = doc(db, "users", user.uid);
-    const snap = await getDoc(userRef);
-
-    if (!snap.exists()) {
-        const trialExpiresAt = new Date();
-        trialExpiresAt.setDate(trialExpiresAt.getDate() + 2);
-        await updateDoc(userRef, {
-            createdAt: serverTimestamp(),
-            trialExpiresAt: trialExpiresAt.toISOString(),
-            paid: false,
-        }).catch(() => { });
-        accessMessage.value = "Trial Active - Expires in 3 days";
+    let state;
+    try {
+        state = await getUsage();
+    } catch (_) {
+        router.push("/login");
         return;
     }
 
-    const data = snap.data();
-    const now = new Date();
-
-    if (data.paid) {
+    if (state.isLifetimeUser) {
         accessType.value = "pro";
         accessMessage.value = "Full Access - Thank you for upgrading!";
         return;
     }
 
-    let trialExpiresAt = data.trialExpiresAt ? new Date(data.trialExpiresAt) : null;
-
-    if (!trialExpiresAt) {
-        trialExpiresAt = new Date();
-        trialExpiresAt.setDate(trialExpiresAt.getDate() + 3);
-        await updateDoc(userRef, { trialExpiresAt: trialExpiresAt.toISOString() });
-    }
-
-    const diffMs = trialExpiresAt - now;
-    const diffDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
-
-    if (diffDays <= 0) {
-        router.push("/payment");
+    if (state.trialExpired) {
+        accessType.value = "trial";
+        accessMessage.value = `Free Trial Expired - ended ${formatMalaysiaDateTime(state.trialExpiresAt)} Malaysia time`;
+        router.replace({ path: "/payment", query: { trial: "expired" } });
         return;
     }
 
-    accessMessage.value = `Trial Mode - ${diffDays} day${diffDays > 1 ? "s" : ""} remaining`;
+    accessType.value = "trial";
+    accessMessage.value = `Free Trial Active - ${state.trialDaysRemaining} day${state.trialDaysRemaining === 1 ? "" : "s"} left`;
 }
 </script>
 

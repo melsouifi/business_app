@@ -76,6 +76,11 @@ function notifyDuplicate(options, row) {
   } catch (_) {}
 }
 
+async function releaseReservation(options, reservation) {
+  if (!reservation || typeof options.releaseItem !== "function") return;
+  await options.releaseItem(reservation).catch(() => {});
+}
+
 const scrapeManyCitiesData = async (page, data, emails, options = {}) => {
   const shouldStop = typeof options.shouldStop === "function" ? options.shouldStop : () => false;
   const rawUrls = Array.isArray(data?.allUrls) ? data.allUrls : [];
@@ -132,9 +137,14 @@ const scrapeManyCitiesData = async (page, data, emails, options = {}) => {
           const index = nextIndex++;
           const url = urls[index];
           let error = null;
+          let reservation = null;
 
           try {
             options.onProgress?.({ index: index + 1, total: urls.length, url });
+            if (typeof options.reserveItem === "function") {
+              reservation = await options.reserveItem({ index: index + 1, total: urls.length, url });
+              if (reservation === false) throw stopError();
+            }
             const row = await scrapePlaceDetails(detailPage, url, {
               timeout,
               selectorTimeout,
@@ -149,18 +159,25 @@ const scrapeManyCitiesData = async (page, data, emails, options = {}) => {
               if (deduped.unique.length) {
                 results[index] = deduped.unique[0];
                 data.results.push(results[index]);
+                reservation = null;
               } else {
+                await releaseReservation(options, reservation);
+                reservation = null;
                 notifyDuplicate(options, row);
               }
             } else {
               results[index] = row;
               data.results.push(row);
+              reservation = null;
             }
 
             console.log(`Browser ${workerIndex + 1} -> Scraped: ${row["Place Name"] || url}`);
           } catch (err) {
             error = err;
+            await releaseReservation(options, reservation);
+            reservation = null;
             if (isStopError(err) && shouldStop()) throw stopError();
+            if (err?.code === "TRIAL_LIMIT_REACHED") throw err;
             console.error(`Browser ${workerIndex + 1} -> Error loading ${url}:`, err.message);
           } finally {
             options.onItem?.({
@@ -190,7 +207,10 @@ const scrapeManyCitiesData = async (page, data, emails, options = {}) => {
 
   if (emails) {
     throwIfStopped(shouldStop);
-    data.results = await scrapeEmails(data.results);
+    data.results = await scrapeEmails(data.results, {
+      emailLimiter: options.emailLimiter,
+      shouldStop,
+    });
   }
 
   return data.results;

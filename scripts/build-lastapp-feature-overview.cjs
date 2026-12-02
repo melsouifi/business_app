@@ -232,7 +232,8 @@ const pages = [
 ];
 
 function checkImages() {
-  const missing = pages.flatMap((page) => page.images)
+  const requiredImages = pages.flatMap((page) => page.images);
+  const missing = requiredImages
     .filter((file) => !fs.existsSync(file));
   if (missing.length) {
     throw new Error(`Missing image files:\n${missing.join("\n")}`);
@@ -243,64 +244,53 @@ function renderBullets(points) {
   return points.map((point) => `<li>${escapeHtml(point)}</li>`).join("");
 }
 
-function renderImages(images) {
-  const names = {
-    2: "gallery two",
-    3: "gallery three",
-    4: "gallery four",
-  };
-  const className = names[images.length] || "gallery four";
-  return `
-    <div class="${className}">
-      ${images.map((image, index) => `
-        <figure class="shot shot-${index + 1}">
-          <img src="${assetUrl(image)}" alt="Feature screenshot ${index + 1}" />
-        </figure>
-      `).join("")}
-    </div>
-  `;
+function getFeatureScreens() {
+  return pages.flatMap((feature) => feature.images.map((image, index) => ({
+    feature,
+    image,
+    index,
+    total: feature.images.length,
+  })));
 }
 
-function renderCover() {
-  return `
-    <section class="page cover">
-      <h1>Business Finder App</h1>
-    </section>
-  `;
+function screenLabel(feature, index) {
+  return feature.images.length > 1 ? `${feature.number}.${index + 1}` : feature.number;
 }
 
-function renderFeature(page) {
+function renderFeatureScreen({ feature, image, index }) {
   return `
     <section class="page feature-page">
       <header class="feature-head">
-        <span>${page.number}</span>
+        <span>${screenLabel(feature, index)}</span>
         <div>
-          <p>${escapeHtml(page.eyebrow || "Feature")}</p>
-          <h1>${escapeHtml(page.title)}</h1>
+          <h1>${escapeHtml(feature.title)}</h1>
         </div>
       </header>
       <main class="feature-body">
         <aside class="feature-text">
-          <h2>${escapeHtml(page.description)}</h2>
-          <ul>${renderBullets(page.points)}</ul>
+          <h2>${escapeHtml(feature.description)}</h2>
+          <ul>${renderBullets(feature.points)}</ul>
         </aside>
-        ${renderImages(page.images)}
+        <figure class="shot primary-shot">
+          <img src="${assetUrl(image)}" alt="${escapeHtml(feature.title)}" />
+        </figure>
       </main>
     </section>
   `;
 }
 
 function buildHtml() {
+  const featureScreens = getFeatureScreens();
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>VeilMiner Feature Overview</title>
+  <title>VeilMiner Feature Guide</title>
   <style>
     @page {
       size: A4 landscape;
-      margin: 9mm 10mm 12mm;
+      margin: 7mm 8mm 9mm;
     }
     * { box-sizing: border-box; }
     html, body { margin: 0; padding: 0; }
@@ -308,11 +298,16 @@ function buildHtml() {
       color: #122033;
       background: #eef5f8;
       font-family: Arial, "Segoe UI", sans-serif;
-      font-size: 10.5pt;
+      font-size: 10.2pt;
       line-height: 1.45;
     }
     .page {
-      min-height: 186mm;
+      height: 194mm;
+      min-height: 194mm;
+      max-height: 194mm;
+      overflow: hidden;
+      break-inside: avoid;
+      page-break-inside: avoid;
       break-after: page;
       page-break-after: always;
     }
@@ -321,197 +316,123 @@ function buildHtml() {
       page-break-after: auto;
     }
     h1, h2, p { margin: 0; }
-    .cover {
-      display: grid;
-      place-items: center;
-      text-align: center;
-    }
-    .cover h1 {
-      color: #0f172a;
-      font-size: 42pt;
-      line-height: 1;
-      font-weight: 900;
-      letter-spacing: 0;
-    }
-    .cover-copy {
-      padding: 9mm 7mm;
-      background: #ffffff;
-      border: 1px solid #d4e2ec;
-      border-left: 5px solid #0f8b55;
-      border-radius: 8px;
-      box-shadow: 0 14px 34px rgba(15, 23, 42, 0.1);
-    }
-    .cover-copy p {
-      color: #0f8b55;
-      font-size: 8.5pt;
-      font-weight: 900;
-      text-transform: uppercase;
-    }
-    .cover-copy h1 {
-      margin-top: 5mm;
-      color: #0f172a;
-      font-size: 36pt;
-      line-height: 0.98;
-      font-weight: 900;
-      letter-spacing: 0;
-    }
-    .cover-copy h2 {
-      margin-top: 3mm;
-      color: #334155;
-      font-size: 18pt;
-      line-height: 1.1;
-      font-weight: 800;
-      letter-spacing: 0;
-    }
-    .cover-image,
     .shot {
       margin: 0;
-      padding: 2.4mm;
+      padding: 2mm;
       background: #ffffff;
       border: 1px solid #d4e2ec;
       border-radius: 8px;
       overflow: hidden;
     }
-    .cover-image img {
-      display: block;
-      width: 100%;
-      max-height: 145mm;
-      object-fit: contain;
-      border: 1px solid #e5edf4;
-      border-radius: 5px;
-    }
     .feature-page {
       display: grid;
       grid-template-rows: auto 1fr;
-      gap: 5mm;
+      gap: 4mm;
     }
     .feature-head {
       display: flex;
       align-items: center;
-      gap: 5mm;
-      padding-bottom: 3mm;
+      gap: 4mm;
+      padding-bottom: 2.4mm;
       border-bottom: 2px solid #d5e3ee;
     }
     .feature-head span {
-      width: 13mm;
-      height: 13mm;
+      min-width: 18mm;
+      height: 12mm;
+      padding: 0 2.5mm;
       display: grid;
       place-items: center;
       color: #ffffff;
       background: #0f8b55;
       border-radius: 8px;
-      font-size: 13pt;
+      font-size: 11.5pt;
       font-weight: 900;
     }
     .feature-head p {
       color: #0f8b55;
-      font-size: 8pt;
+      font-size: 7.5pt;
       font-weight: 900;
       text-transform: uppercase;
     }
     .feature-head h1 {
       margin-top: 1mm;
       color: #0f172a;
-      font-size: 24pt;
+      font-size: 21pt;
       line-height: 1;
       font-weight: 900;
       letter-spacing: 0;
     }
     .feature-body {
       display: grid;
-      grid-template-columns: 62mm minmax(0, 1fr);
-      gap: 6mm;
+      grid-template-columns: 52mm minmax(0, 1fr);
+      gap: 5mm;
       align-items: stretch;
+      min-height: 0;
     }
     .feature-text {
-      padding: 5mm;
+      padding: 4.2mm;
       background: #ffffff;
       border: 1px solid #d4e2ec;
       border-left: 5px solid #0f8b55;
       border-radius: 8px;
-      align-self: start;
+      align-self: stretch;
+      display: flex;
+      flex-direction: column;
       box-shadow: 0 8px 22px rgba(15, 23, 42, 0.06);
     }
     .feature-text h2 {
       color: #122033;
-      font-size: 14pt;
+      font-size: 12.4pt;
       line-height: 1.22;
       font-weight: 900;
       letter-spacing: 0;
     }
     .feature-text ul {
-      margin: 6mm 0 0;
-      padding-left: 5mm;
+      margin: 5mm 0 0;
+      padding-left: 4.5mm;
     }
     .feature-text li {
-      margin-bottom: 3mm;
+      margin-bottom: 2.4mm;
       color: #4b5d72;
-      font-size: 10.3pt;
+      font-size: 8.9pt;
       line-height: 1.35;
       font-weight: 700;
     }
-    .gallery {
-      display: grid;
-      gap: 3mm;
-      min-width: 0;
-    }
-    .gallery.two {
-      grid-template-columns: 1fr;
-      grid-template-rows: 1fr 1fr;
-    }
-    .gallery.three {
-      grid-template-columns: 1fr 1fr;
-      grid-template-rows: 1fr 1fr;
-    }
-    .gallery.three .shot-1 {
-      grid-column: 1 / span 2;
-    }
-    .gallery.four {
-      grid-template-columns: 1fr 1fr;
-      grid-template-rows: 1fr 1fr;
-    }
-    .gallery.five {
-      grid-template-columns: 1fr 1fr;
-      grid-template-rows: 48mm 48mm 48mm;
-    }
-    .gallery.five .shot-1 {
-      grid-column: 1 / span 2;
+    .screen-note {
+      margin-top: auto;
+      padding-top: 5mm;
+      color: #0f8b55;
+      font-size: 8pt;
+      font-weight: 900;
+      text-transform: uppercase;
     }
     .shot {
       min-height: 0;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
       box-shadow: 0 8px 20px rgba(15, 23, 42, 0.05);
     }
     .shot img {
       display: block;
       width: 100%;
       height: 100%;
-      min-height: 64mm;
-      max-height: 75mm;
       object-fit: contain;
       object-position: center center;
       border: 1px solid #e5edf4;
       border-radius: 5px;
       background: #f8fafc;
     }
-    .gallery.three .shot-1 img {
-      min-height: 64mm;
-      max-height: 75mm;
-    }
-    .gallery.five .shot-1 img {
-      min-height: 0;
-      max-height: none;
-    }
-    .gallery.five .shot img {
-      min-height: 0;
-      max-height: none;
-    }
     @media screen {
       body { padding: 24px; }
       .page {
         width: 297mm;
+        height: 210mm;
         min-height: 210mm;
+        max-height: 210mm;
         margin: 0 auto 22px;
-        padding: 9mm 10mm 12mm;
+        padding: 7mm 8mm 9mm;
         background: #eef5f8;
         box-shadow: 0 16px 48px rgba(15, 23, 42, 0.16);
       }
@@ -519,13 +440,12 @@ function buildHtml() {
   </style>
 </head>
 <body>
-  ${renderCover()}
-  ${pages.map(renderFeature).join("")}
+  ${featureScreens.map(renderFeatureScreen).join("")}
 </body>
 </html>`;
 }
 
-async function launchBrowser(viewport = { width: 1600, height: 1132 }) {
+async function launchBrowser(viewport = { width: 1800, height: 1280 }) {
   if (!fs.existsSync(CHROME_PATH)) {
     throw new Error(`Chrome was not found at ${CHROME_PATH}`);
   }
@@ -542,57 +462,91 @@ async function launchBrowser(viewport = { width: 1600, height: 1132 }) {
   });
 }
 
+async function renderPdfPreviews(featureScreens) {
+  const browser = await launchBrowser({ width: 1400, height: 990 });
+  const browserPage = await browser.newPage();
+  browserPage.setDefaultTimeout(45000);
+  const pdfUrl = assetUrl(PDF_PATH);
+  const lastPageNumber = featureScreens.length;
+  const middlePageNumber = Math.max(1, Math.ceil(lastPageNumber / 2));
+  const previews = [
+    ["pdf-preview-cover.png", 1],
+    ["pdf-preview-middle.png", middlePageNumber],
+    ["pdf-preview-end.png", lastPageNumber],
+  ];
+
+  for (const [fileName, pageNumber] of previews) {
+    await browserPage.goto(`${pdfUrl}#page=${pageNumber}&zoom=page-fit`, { waitUntil: "networkidle2" });
+    await sleep(1800);
+    await browserPage.screenshot({ path: path.join(QA_DIR, fileName), fullPage: false });
+  }
+
+  await browser.close();
+}
+
 async function buildPdf() {
   await fsp.mkdir(OUT_DIR, { recursive: true });
   await fsp.mkdir(TMP_DIR, { recursive: true });
   await fsp.mkdir(QA_DIR, { recursive: true });
   checkImages();
+  const featureScreens = getFeatureScreens();
 
   await fsp.writeFile(HTML_PATH, buildHtml(), "utf8");
   const browser = await launchBrowser();
-  const page = await browser.newPage();
-  page.setDefaultTimeout(45000);
-  await page.goto(assetUrl(HTML_PATH), { waitUntil: "networkidle0" });
-  await page.emulateMediaType("print");
-  await page.pdf({
+  const browserPage = await browser.newPage();
+  browserPage.setDefaultTimeout(45000);
+  await browserPage.goto(assetUrl(HTML_PATH), { waitUntil: "networkidle0" });
+  await browserPage.emulateMediaType("print");
+  await browserPage.pdf({
     path: PDF_PATH,
     printBackground: true,
     preferCSSPageSize: true,
     displayHeaderFooter: false,
   });
 
-  await page.emulateMediaType("screen");
+  await browserPage.emulateMediaType("screen");
+  function previewIndexForTitle(title) {
+    const index = featureScreens.findIndex((item) => item.feature.title === title);
+    return index >= 0 ? index : 0;
+  }
+
   const previewPages = [
     ["preview-cover.png", 0],
-    ["preview-find-locations.png", 1],
-    ["preview-email.png", 4],
-    ["preview-facebook-group.png", 5],
-    ["preview-whatsapp-crm.png", 12],
+    ["preview-find-locations.png", 0],
+    ["preview-email.png", previewIndexForTitle("Email Bulk Sender")],
+    ["preview-facebook-group.png", previewIndexForTitle("Facebook Group Members")],
+    ["preview-whatsapp-crm.png", previewIndexForTitle("WhatsApp CRM Reports")],
   ];
   for (const [fileName, index] of previewPages) {
-    await page.evaluate((pageIndex) => {
-      const item = document.querySelectorAll(".page")[pageIndex];
-      if (item) item.scrollIntoView({ block: "start" });
-    }, index);
+    const target = await browserPage.$(`.page:nth-of-type(${index + 1})`);
+    if (!target) {
+      throw new Error(`Preview page ${index} was not found`);
+    }
+    await target.evaluate((item) => item.scrollIntoView({ block: "start" }));
     await sleep(400);
-    await page.screenshot({ path: path.join(QA_DIR, fileName), fullPage: false });
+    await target.screenshot({ path: path.join(QA_DIR, fileName) });
   }
 
   await browser.close();
+  await renderPdfPreviews(featureScreens);
   const stats = fs.statSync(PDF_PATH);
   const result = {
     pdfPath: PDF_PATH,
     htmlPath: HTML_PATH,
     pdfBytes: stats.size,
-    expectedPages: pages.length + 1,
-    featureCount: 6,
-    imageCount: pages.flatMap((page) => page.images).length,
+    expectedPages: featureScreens.length,
+    featureCount: pages.length,
+    imageCount: featureScreens.length,
+    layout: "One enlarged image per page",
     qa: {
       cover: path.join(QA_DIR, "preview-cover.png"),
       findLocations: path.join(QA_DIR, "preview-find-locations.png"),
       email: path.join(QA_DIR, "preview-email.png"),
       facebookGroup: path.join(QA_DIR, "preview-facebook-group.png"),
       whatsAppCrm: path.join(QA_DIR, "preview-whatsapp-crm.png"),
+      pdfCover: path.join(QA_DIR, "pdf-preview-cover.png"),
+      pdfMiddle: path.join(QA_DIR, "pdf-preview-middle.png"),
+      pdfEnd: path.join(QA_DIR, "pdf-preview-end.png"),
     },
   };
   await fsp.writeFile(path.join(QA_DIR, "build-summary.json"), JSON.stringify(result, null, 2), "utf8");

@@ -40,35 +40,14 @@
             </div>
 
             <div v-else class="login-form">
-                <label class="field-label" for="facebook-email">Email / Phone</label>
-                <input
-                    id="facebook-email"
-                    v-model.trim="facebookEmail"
-                    class="text-input"
-                    type="text"
-                    autocomplete="username"
-                    :disabled="loginBusy"
-                />
-
-                <label class="field-label" for="facebook-password">Password</label>
-                <input
-                    id="facebook-password"
-                    v-model="facebookPassword"
-                    class="text-input"
-                    type="password"
-                    autocomplete="current-password"
-                    :disabled="loginBusy"
-                    @keyup.enter="loginFacebook"
-                />
-
-                <p class="inline-note">Browser opens to complete login. Your session is saved - you only login once.</p>
+                <p class="inline-note">Open Facebook in a normal Chrome window, log in once, and this app will save the session.</p>
 
                 <button type="button" class="primary-btn full-width" :disabled="!bridgeReady || loginBusy" @click="loginFacebook">
-                    {{ loginBusy ? "Waiting for Login..." : "Login to Facebook" }}
+                    {{ loginButtonText }}
                 </button>
             </div>
 
-            <div class="sub-actions">
+            <div v-if="isSessionReady" class="sub-actions">
                 <button type="button" class="ghost-btn" :disabled="!bridgeReady || loginBusy" @click="openFacebook">Open Facebook</button>
                 <button type="button" class="ghost-btn" :disabled="!bridgeReady || loginBusy" @click="checkSession(true)">Check Session</button>
             </div>
@@ -345,15 +324,14 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { canUseFeature, getTrialContext, showLimitReached } from "../services/trialUsageService";
 
 const api = window.electronAPI || {};
-const bridgeReady = computed(() => Boolean(api.facebookCheckSession && api.facebookStartCollection && api.facebookSendMessages));
+const bridgeReady = computed(() => Boolean(api.facebookCheckSession && api.facebookLogin && api.facebookStartCollection && api.facebookSendMessages));
 
 const sessionStatus = ref("not_logged_in");
 const sessionMessage = ref("Not logged in.");
 const loginBusy = ref(false);
-const facebookEmail = ref("");
-const facebookPassword = ref("");
 
 const groupUrl = ref("");
 const maxProfiles = ref(500);
@@ -406,6 +384,7 @@ const sessionMeta = computed(() => {
         submitted_login: { label: "Submitted", className: "busy" },
         waiting_for_login: { label: "Waiting for login", className: "busy" },
         waiting_for_verification: { label: "Waiting for verification", className: "busy" },
+        manual_browser_login: { label: "Browser login", className: "busy" },
         logged_in: { label: "Connected", className: "ok" },
         session_expired: { label: "Session expired", className: "warn" },
         login_error: { label: "Login error", className: "error" },
@@ -416,6 +395,11 @@ const sessionMeta = computed(() => {
 
 const isSessionReady = computed(() => {
     return ["logged_in", "saved_session"].includes(sessionStatus.value);
+});
+const loginButtonText = computed(() => {
+    if (loginBusy.value) return "Waiting for Login...";
+    if (sessionStatus.value === "manual_browser_login") return "Check Login";
+    return "Login to Facebook";
 });
 
 const isValidGroupUrl = computed(() => {
@@ -668,7 +652,7 @@ async function checkSession(verify) {
         const result = await api.facebookCheckSession({ verify });
         if (!result) return;
         sessionStatus.value = result.status || (result.loggedIn ? "logged_in" : "not_logged_in");
-        sessionMessage.value = result.error || statusMessageFor(sessionStatus.value);
+        sessionMessage.value = result.message || result.error || statusMessageFor(sessionStatus.value);
     } catch (err) {
         sessionStatus.value = "login_error";
         sessionMessage.value = err.message;
@@ -680,16 +664,14 @@ async function loginFacebook() {
     if (!api.facebookLogin) return;
     loginBusy.value = true;
     sessionStatus.value = "opening_facebook";
-    sessionMessage.value = "Opening Facebook. Complete login or verification in the browser.";
+    sessionMessage.value = "Opening Facebook. Complete login in the browser; the session saves automatically.";
 
     try {
-        const result = await api.facebookLogin({
-            email: facebookEmail.value.trim(),
-            password: facebookPassword.value,
-        });
+        const result = await api.facebookLogin();
         sessionStatus.value = result?.status || (result?.success ? "logged_in" : "login_error");
-        sessionMessage.value = result?.error || statusMessageFor(sessionStatus.value);
-        setNotice(result?.success ? "Facebook session connected." : sessionMessage.value, result?.success ? "success" : "error");
+        sessionMessage.value = result?.message || result?.error || statusMessageFor(sessionStatus.value);
+        const noticeType = result?.success ? "success" : result?.manualLoginOpened ? "info" : "error";
+        setNotice(result?.success ? "Facebook session connected and saved." : sessionMessage.value, noticeType);
     } catch (err) {
         sessionStatus.value = "login_error";
         sessionMessage.value = err.message;
@@ -735,13 +717,14 @@ async function logoutFacebook() {
 function statusMessageFor(status) {
     const messages = {
         not_logged_in: "Not logged in.",
-        saved_session: "Saved browser session found. Use Check Session if Facebook asks you to log in again.",
+        saved_session: "Saved browser session found.",
         logged_in: "Facebook session is connected.",
         opening_facebook: "Opening Facebook.",
         typing_login: "Typing Facebook login details.",
         submitted_login: "Facebook login submitted.",
         waiting_for_login: "Waiting for manual Facebook login.",
         waiting_for_verification: "Waiting for Facebook verification.",
+        manual_browser_login: "Secure Chrome login window is open. Finish login there, close it, then click Login to Facebook again.",
         session_expired: "Facebook session expired. Please log in again.",
         login_error: "Facebook login error.",
         unknown: "Facebook opened, but the login state could not be confirmed.",
@@ -749,13 +732,19 @@ function statusMessageFor(status) {
     return messages[status] || "Facebook status updated.";
 }
 
-function startCollection() {
+async function startCollection() {
     if (!canCollect.value) return;
     normalizeGroupUrl();
-    collecting.value = true;
-    clearNotice();
 
     const settings = normalizedCollectionSettings();
+    const allowance = await canUseFeature("facebookProfiles", settings.maxProfiles);
+    if (!allowance.ok) {
+        await showLimitReached("facebookProfiles");
+        return;
+    }
+    settings.maxProfiles = Math.max(1, allowance.allowed);
+    collecting.value = true;
+    clearNotice();
     maxProfiles.value = settings.maxProfiles;
     maxScrolls.value = settings.maxScrolls;
     scrollDelayMs.value = settings.scrollDelayMs;
@@ -772,6 +761,7 @@ function startCollection() {
     api.facebookStartCollection({
         groupUrl: groupUrl.value,
         ...settings,
+        trialContext: await getTrialContext(),
     });
 }
 
@@ -958,25 +948,33 @@ function personalize(template, profile) {
         .replace(/\{name\}/gi, firstName);
 }
 
-function sendMessages() {
+async function sendMessages() {
     if (!canMessage.value) return;
-    const targets = serializeProfiles(messageTargetProfiles.value);
+    let targets = serializeProfiles(messageTargetProfiles.value);
     const count = targets.length;
     if (!count) {
         setNotice("No valid Facebook profiles are available to message.", "error");
         return;
     }
+    const allowance = await canUseFeature("facebookMessagesToday", count);
+    if (!allowance.ok) {
+        await showLimitReached("facebookMessagesToday");
+        return;
+    }
+    if (allowance.allowed < count) {
+        targets = targets.slice(0, allowance.allowed);
+    }
     const settings = normalizedDelaySettings();
     delayMinSeconds.value = settings.delayMinSeconds;
     delayMaxSeconds.value = settings.delayMaxSeconds;
 
-    if (!confirm(`Send this message to ${count} selected profile${count > 1 ? "s" : ""}?`)) return;
+    if (!confirm(`Send this message to ${targets.length} selected profile${targets.length > 1 ? "s" : ""}?`)) return;
 
     messaging.value = true;
     clearNotice();
     messageProgress.value = {
         status: "queued",
-        total: count,
+        total: targets.length,
         completed: 0,
         sent: 0,
         failed: 0,
@@ -992,6 +990,7 @@ function sendMessages() {
         delayMinMs: settings.delayMinSeconds * 1000,
         delayMaxMs: settings.delayMaxSeconds * 1000,
         skipAlreadyMessaged: skipAlreadyMessaged.value,
+        trialContext: await getTrialContext(),
     });
 }
 

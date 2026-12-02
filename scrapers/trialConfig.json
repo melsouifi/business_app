@@ -1,0 +1,67 @@
+{
+  "firebaseProjectId": "gm-scraper-e493a",
+  "businessTimezone": "Asia/Kuala_Lumpur",
+  "offerDeadline": "2026-10-01T23:59:59+08:00",
+  "offerDeadlineLabel": "1 October 2026, 11:59 PM Malaysia time",
+  "trialDurationDays": 3,
+  "pricing": {
+    "myr": 95,
+    "usd": 25,
+    "label": "RM95 or US$25",
+    "description": "One-time payment. Lifetime access with future updates."
+  },
+  "limits": {
+    "googleMapsLeads": 1000,
+    "emailsSent": 500,
+    "whatsappMessagesToday": 100,
+    "facebookProfiles": 2000,
+    "facebookMessagesToday": 300
+  },
+  "features": {
+    "googleMapsLeads": {
+      "label": "Google Maps",
+      "unit": "leads",
+      "limitType": "lifetime",
+      "counterPath": "trialUsage.googleMapsLeads"
+    },
+    "emailsSent": {
+      "label": "Email Sending",
+      "unit": "emails",
+      "limitType": "lifetime",
+      "counterPath": "trialUsage.emailsSent"
+    },
+    "whatsappMessagesToday": {
+      "label": "WhatsApp",
+      "unit": "messages",
+      "limitType": "lifetime",
+      "counterPath": "trialUsage.whatsappMessagesToday"
+    },
+    "facebookProfiles": {
+      "label": "Facebook Scraping",
+      "unit": "profiles",
+      "limitType": "lifetime",
+      "counterPath": "trialUsage.facebookProfiles"
+    },
+    "facebookMessagesToday": {
+      "label": "Facebook Messaging",
+      "unit": "messages",
+      "limitType": "lifetime",
+      "counterPath": "trialUsage.facebookMessagesToday"
+    }
+  },
+  "paymentMethods": {
+    "jompay": {
+      "label": "JomPay",
+      "description": "Malaysia online banking bill payment",
+      "amountLabel": "RM 95",
+      "billerCode": "11445",
+      "referenceNo": "6011682679619"
+    },
+    "patreon": {
+      "label": "Patreon",
+      "description": "Outside Malaysia payment option",
+      "amountLabel": "USD 25",
+      "url": "https://www.patreon.com/veilminer/posts/business-app-154551342?utm_medium=clipboard_copy&utm_source=copyLink&utm_campaign=postshare_creator&utm_content=join_link"
+    }
+  }
+}

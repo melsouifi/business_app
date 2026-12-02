@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const dns = require("dns");
 const { EventEmitter } = require("events");
 const FormData = require("form-data");
 const fs = require("fs");
@@ -38,8 +39,10 @@ const CAMPAIGN_MODES = new Set(["template", "message"]);
 const LEAD_STAGES = ["New", "Interested", "Follow Up", "Won", "Lost"];
 const CAMPAIGN_STATUSES = new Set(["draft", "scheduled", "running", "completed", "completed_with_errors", "canceled"]);
 const CAMPAIGN_RECIPIENT_STATUSES = new Set(["scheduled", "sending", "accepted", "sent", "delivered", "read", "failed", "skipped"]);
+const META_TEMPLATE_CATEGORIES = new Set(["marketing", "utility", "authentication"]);
 const CAMPAIGN_MIN_INTERVAL_SECONDS = 2;
 const CAMPAIGN_MAX_INTERVAL_SECONDS = 24 * 60 * 60;
+const CUSTOMER_SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const API_USAGE_DEFAULT_DAYS = 30;
 const API_USAGE_MAX_DAYS = 365;
 const GRAPH_REQUEST_TIMEOUT_MS = 20000;
@@ -60,12 +63,48 @@ const GRAPH_TRANSPORT_ERROR_CODES = new Set([
   "ESOCKETTIMEDOUT",
   "ETIMEDOUT",
 ]);
+const META_TEMPLATE_NAME_PATTERN = /^[a-z][a-z0-9_]*$/;
+const META_TEMPLATE_PARAMETER_FORMATS = new Set(["named", "positional"]);
+const META_TEMPLATE_BODY_MAX_CHARS = 1024;
+const META_TEMPLATE_LANGUAGE_ALIASES = new Map([
+  ["english", "en_US"],
+  ["english_us", "en_US"],
+  ["english_usa", "en_US"],
+  ["english_united_states", "en_US"],
+  ["en_us", "en_US"],
+  ["english_uk", "en_GB"],
+  ["english_gb", "en_GB"],
+  ["english_united_kingdom", "en_GB"],
+  ["en_gb", "en_GB"],
+  ["arabic", "ar"],
+  ["malay", "ms"],
+  ["bahasa_melayu", "ms"],
+  ["indonesian", "id"],
+  ["spanish", "es"],
+  ["french", "fr"],
+  ["german", "de"],
+  ["portuguese", "pt_BR"],
+  ["portuguese_brazil", "pt_BR"],
+  ["hindi", "hi"],
+  ["turkish", "tr"],
+  ["russian", "ru"],
+  ["chinese_simplified", "zh_CN"],
+  ["chinese_traditional", "zh_TW"],
+]);
 const WHATSAPP_CRM_FEATURE_FLAGS = Object.freeze({
-  templates: false,
+  templates: true,
   automation: false,
 });
 const WHATSAPP_CRM_COMING_SOON_MESSAGE =
   "Coming soon. This WhatsApp CRM feature is temporarily disabled while it is being updated and will be reactivated later.";
+const NORMAL_MESSAGE_WINDOW_CLOSED_MESSAGE =
+  "Normal WhatsApp messages can only be sent inside the 24-hour customer-service window. Use an approved template for new or inactive customers.";
+
+try {
+  dns.setDefaultResultOrder?.("ipv4first");
+} catch (_) {
+  // Older Node/Electron builds may not expose configurable DNS ordering.
+}
 
 function featureDisabledError(featureName) {
   const err = new Error(`${featureName} are coming soon. This functionality is temporarily disabled while it is being updated.`);
@@ -118,6 +157,63 @@ function cleanMessageText(value) {
     .map((line) => line.replace(/[ \t]+$/g, ""))
     .join("\n")
     .trim();
+}
+
+function isValidMetaTemplateName(value) {
+  const name = cleanText(value);
+  return Boolean(name && META_TEMPLATE_NAME_PATTERN.test(name));
+}
+
+function invalidMetaTemplateNameMessage(name) {
+  const label = cleanText(name) || "selected template";
+  return `WhatsApp template "${label}" is not a valid Meta template name. Use the exact Meta template identifier, for example "business_app"; it must start with a lowercase letter and only use lowercase letters, numbers, and underscores.`;
+}
+
+function templateLanguageAliasKey(value) {
+  return cleanText(value)
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function normalizeTemplateLanguage(value, fallback = "en_US") {
+  const raw = cleanText(value || fallback);
+  const alias = META_TEMPLATE_LANGUAGE_ALIASES.get(templateLanguageAliasKey(raw));
+  if (alias) return alias;
+
+  const text = raw.replace(/-/g, "_");
+  const locale = text.match(/^([A-Za-z]{2,3})_([A-Za-z]{2})$/);
+  if (locale) return `${locale[1].toLowerCase()}_${locale[2].toUpperCase()}`;
+  if (/^[A-Za-z]{2,3}$/.test(text)) return text.toLowerCase();
+  return text || fallback;
+}
+
+function isValidMetaTemplateLanguageCode(value) {
+  return /^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(normalizeTemplateLanguage(value));
+}
+
+function templateBodyCharacterCount(value) {
+  return Array.from(cleanMessageText(value)).length;
+}
+
+function assertMetaTemplateBodyLength(body) {
+  const count = templateBodyCharacterCount(body);
+  if (count > META_TEMPLATE_BODY_MAX_CHARS) {
+    throw new Error(
+      `Template body is ${count} characters. WhatsApp template bodies can be up to ` +
+      `${META_TEMPLATE_BODY_MAX_CHARS} characters; shorten the message before submitting it to Meta.`
+    );
+  }
+}
+
+function templateLanguageKey(value) {
+  return normalizeTemplateLanguage(value || "en_US").toLowerCase();
+}
+
+function normalizeMetaTemplateCategory(value, fallback = "marketing") {
+  const text = cleanText(value || fallback).toLowerCase();
+  return META_TEMPLATE_CATEGORIES.has(text) ? text : fallback;
 }
 
 function normalizeBoolean(value, fallback = false) {
@@ -219,6 +315,103 @@ function normalizeCampaignMode(value) {
   return CAMPAIGN_MODES.has(mode) ? mode : "template";
 }
 
+function normalizeTemplateHeaderType(value) {
+  const text = cleanText(value).toLowerCase();
+  if (!text || text === "none") return "";
+  if (text === "image" || text === "header_image") return "image";
+  if (text === "video" || text === "document" || text === "text") return text;
+  const upper = text.toUpperCase();
+  if (upper === "IMAGE") return "image";
+  return "";
+}
+
+function normalizeTemplateHeaderMedia(input = {}) {
+  if (!input || typeof input !== "object") return null;
+  const localPath = cleanText(input.localPath || input.filePath || input.path || input.mediaPath);
+  const id = cleanText(input.id || input.mediaId);
+  const url = cleanText(input.url || input.link || input.mediaUrl);
+  const localId = cleanText(input.localId);
+  const localUrl = localId ? mediaLocalUrl(localId) : cleanText(input.localUrl);
+  const filename = cleanFilename(input.filename || input.fileName || input.name || path.basename(localPath || "template-header.jpg"));
+  const mimeType = normalizeMimeType(input.mimeType || input.mediaMimeType, localPath || filename) || "image/jpeg";
+  const size = Math.max(0, Number(input.size || 0));
+  if (!localPath && !id && !url && !localId && !localUrl) return null;
+  return {
+    id,
+    mediaType: "image",
+    localId,
+    localPath,
+    localUrl,
+    url,
+    filename,
+    mimeType,
+    size,
+    source: cleanText(input.source || (localPath || localId ? "local" : id ? "media_id" : "url")),
+  };
+}
+
+function templateHeaderFromComponents(components = [], fallbackHeader = null) {
+  const headerComponent = (Array.isArray(components) ? components : [])
+    .find((component) => cleanText(component?.type).toUpperCase() === "HEADER");
+  if (!headerComponent) return normalizeTemplateHeader(fallbackHeader);
+  const type = normalizeTemplateHeaderType(headerComponent.format || headerComponent.type);
+  if (type !== "image") return null;
+  const media = normalizeTemplateHeaderMedia(fallbackHeader?.media);
+  return {
+    type: "image",
+    format: "IMAGE",
+    ...(media ? { media } : {}),
+  };
+}
+
+function normalizeTemplateHeader(input = {}, fallbackHeader = null) {
+  const source = input?.header && typeof input.header === "object" ? input.header : (input || {});
+  const type = normalizeTemplateHeaderType(
+    input?.headerType ||
+    input?.templateHeaderType ||
+    source.type ||
+    source.format ||
+    fallbackHeader?.type ||
+    fallbackHeader?.format
+  );
+  if (type !== "image") return null;
+  const media = normalizeTemplateHeaderMedia(
+    input?.headerMedia ||
+    input?.templateHeaderMedia ||
+    input?.headerImage ||
+    source.media ||
+    source.image ||
+    fallbackHeader?.media
+  );
+  return {
+    type: "image",
+    format: "IMAGE",
+    ...(media ? { media } : {}),
+  };
+}
+
+function templateHasImageHeader(template = {}) {
+  return normalizeTemplateHeaderType(template?.header?.type || template?.headerType) === "image";
+}
+
+function publicTemplateHeaderMedia(media = null) {
+  const safe = normalizeTemplateHeaderMedia(media);
+  if (!safe) return null;
+  delete safe.localPath;
+  if (safe.localId) safe.localUrl = mediaLocalUrl(safe.localId);
+  return safe;
+}
+
+function publicTemplateHeader(header = null) {
+  const normalized = normalizeTemplateHeader(header);
+  if (!normalized) return null;
+  return {
+    type: normalized.type,
+    format: normalized.format,
+    ...(normalized.media ? { media: publicTemplateHeaderMedia(normalized.media) } : {}),
+  };
+}
+
 function extensionForMedia({ mimeType, filename, messageType } = {}) {
   const fromName = path.extname(cleanFilename(filename || "")).replace(/^\./, "").toLowerCase();
   if (fromName) return fromName;
@@ -263,6 +456,45 @@ function normalizePhone(value) {
 
   if (digits.startsWith("00")) digits = digits.slice(2);
   return digits.length >= 7 && digits.length <= 15 ? digits : "";
+}
+
+function normalizeWhatsAppUserId(value) {
+  const text = cleanText(value);
+  if (!text) return "";
+  return /^[A-Za-z]{2}(?:\.ENT)?\.[A-Za-z0-9_-]{1,128}$/.test(text) ? text : "";
+}
+
+function normalizeRecipientIdentity(input = {}) {
+  const phone = normalizePhone(input.to || input.phone || input.from || input.waId || input.whatsappId);
+  const userId = normalizeWhatsAppUserId(
+    input.recipient ||
+    input.userId ||
+    input.whatsappUserId ||
+    input.fromUserId ||
+    input.from_user_id ||
+    input.user_id ||
+    input.to ||
+    input.phone ||
+    input.from ||
+    input.waId ||
+    input.whatsappId
+  );
+  const parentUserId = normalizeWhatsAppUserId(
+    input.parentUserId ||
+    input.whatsappParentUserId ||
+    input.fromParentUserId ||
+    input.from_parent_user_id ||
+    input.parent_user_id
+  );
+  return { phone, userId, parentUserId };
+}
+
+function assignPayloadRecipient(payload, input = {}) {
+  const { phone, userId } = normalizeRecipientIdentity(input);
+  if (!phone && !userId) throw new Error("A valid WhatsApp phone number or user ID is required.");
+  if (phone) payload.to = phone;
+  if (userId) payload.recipient = userId;
+  return payload;
 }
 
 function normalizeTag(value) {
@@ -425,6 +657,8 @@ function defaultStore() {
       cloud: {
         apiVersion: DEFAULT_API_VERSION,
         metaAppId: "",
+        metaAppIdConfigured: false,
+        metaAppIdSource: "",
         wabaId: "",
         phoneNumberId: "",
         businessPhone: "",
@@ -463,6 +697,16 @@ function defaultStore() {
         profilePictureUpdatedAt: null,
       },
     },
+    webhookDiagnostics: {
+      lastStatusAt: "",
+      lastMatchedStatusAt: "",
+      lastUnmatchedStatusAt: "",
+      lastStatusMessageId: "",
+      lastMatchedStatusMessageId: "",
+      lastUnmatchedStatusMessageId: "",
+      recentStatusEvents: [],
+      unmatchedStatusEvents: [],
+    },
     contacts: [],
     conversations: [],
     messages: [],
@@ -490,9 +734,71 @@ function normalizeIsoDate(value, fallback = "") {
   return new Date(time).toISOString();
 }
 
+function isoTimestampMs(value) {
+  const time = new Date(value || "").getTime();
+  return Number.isFinite(time) ? time : 0;
+}
+
+function isInsideCustomerServiceWindow(lastInboundAt, nowMs = Date.now()) {
+  const lastInboundMs = isoTimestampMs(lastInboundAt);
+  if (!lastInboundMs) return false;
+  const ageMs = nowMs - lastInboundMs;
+  return ageMs >= 0 && ageMs <= CUSTOMER_SERVICE_WINDOW_MS;
+}
+
+function customerServiceWindowInfo(lastInboundAt, nowMs = Date.now()) {
+  const lastInboundMs = isoTimestampMs(lastInboundAt);
+  const active = isInsideCustomerServiceWindow(lastInboundAt, nowMs);
+  return {
+    active,
+    lastInboundAt: lastInboundMs ? new Date(lastInboundMs).toISOString() : "",
+    expiresAt: lastInboundMs ? new Date(lastInboundMs + CUSTOMER_SERVICE_WINDOW_MS).toISOString() : "",
+    requiresTemplate: !active,
+  };
+}
+
+function customerServiceWindowClosedError() {
+  const err = new Error(NORMAL_MESSAGE_WINDOW_CLOSED_MESSAGE);
+  err.status = 400;
+  err.reason = "customer_service_window_closed";
+  return err;
+}
+
 function normalizeCampaignStatus(value, fallback = "scheduled") {
   const status = cleanText(value).toLowerCase();
   return CAMPAIGN_STATUSES.has(status) ? status : fallback;
+}
+
+function normalizeWebhookStatusEventDiagnostic(input = {}) {
+  return {
+    id: cleanText(input.id),
+    status: cleanText(input.status).toLowerCase(),
+    at: normalizeIsoDate(input.at),
+    receivedAt: normalizeIsoDate(input.receivedAt),
+    matched: Boolean(input.matched),
+    messageId: cleanText(input.messageId),
+    error: cleanText(input.error).slice(0, 280),
+  };
+}
+
+function normalizeWebhookDiagnostics(input = {}) {
+  const raw = input && typeof input === "object" ? input : {};
+  return {
+    lastStatusAt: normalizeIsoDate(raw.lastStatusAt),
+    lastMatchedStatusAt: normalizeIsoDate(raw.lastMatchedStatusAt),
+    lastUnmatchedStatusAt: normalizeIsoDate(raw.lastUnmatchedStatusAt),
+    lastStatusMessageId: cleanText(raw.lastStatusMessageId),
+    lastMatchedStatusMessageId: cleanText(raw.lastMatchedStatusMessageId),
+    lastUnmatchedStatusMessageId: cleanText(raw.lastUnmatchedStatusMessageId),
+    recentStatusEvents: (Array.isArray(raw.recentStatusEvents) ? raw.recentStatusEvents : [])
+      .map(normalizeWebhookStatusEventDiagnostic)
+      .filter((event) => event.id || event.status || event.at || event.receivedAt)
+      .slice(-50),
+    unmatchedStatusEvents: (Array.isArray(raw.unmatchedStatusEvents) ? raw.unmatchedStatusEvents : [])
+      .map((event) => normalizeWebhookStatusEventDiagnostic({ ...event, matched: false }))
+      .filter((event) => event.id || event.status || event.at || event.receivedAt)
+      .slice(-50),
+  };
 }
 
 function normalizeCampaignRecipientStatus(value, fallback = "scheduled") {
@@ -679,7 +985,9 @@ function normalizeCampaignRecord(input = {}) {
     variables: Array.isArray(input.variables) ? input.variables.map(cleanText) : [],
     messageBody: cleanMessageText(input.messageBody || input.body || input.message),
     mediaAttachments: normalizeCampaignMediaAttachments(input.mediaAttachments || input.attachments || input.media || [], input.id || timestamp),
+    templateHeaderMedia: normalizeTemplateHeaderMedia(input.templateHeaderMedia || input.headerMedia || input.templateHeaderImage),
     includeUnknownOptIn: normalizeBoolean(input.includeUnknownOptIn),
+    allowOutsideWindow: normalizeBoolean(input.allowOutsideWindow),
     intervalSeconds,
     startAt: normalizeIsoDate(input.startAt || input.schedule?.startAt, timestamp),
     status: normalizeCampaignStatus(input.status),
@@ -702,6 +1010,7 @@ function publicCampaign(campaign = {}) {
   return {
     ...publicCampaignData,
     mediaAttachments: normalized.mediaAttachments.map(publicCampaignMediaAttachment),
+    templateHeaderMedia: publicTemplateHeaderMedia(normalized.templateHeaderMedia),
     recipients: normalized.recipients.map((recipient) => ({ ...recipient })),
   };
 }
@@ -751,24 +1060,165 @@ function normalizeMessageTemplates(templates) {
       variables.length === 1 &&
       variables[0] === "customer_name";
 
-    if (!isOldBuiltInHelloWorld) return template;
+    const normalizedTemplate = isOldBuiltInHelloWorld
+      ? {
+        ...template,
+        body: "Hello World",
+        variables: [],
+      }
+      : template;
 
-    return {
-      ...template,
-      body: "Hello World",
-      variables: [],
+    const migratedTemplate = {
+      ...normalizedTemplate,
+      header: normalizeTemplateHeader(normalizedTemplate, normalizedTemplate?.header),
+      parameterFormat: normalizeTemplateParameterFormat(
+        normalizedTemplate?.parameterFormat || normalizedTemplate?.parameter_format,
+        inferTemplateParameterFormat(normalizedTemplate?.body)
+      ),
     };
+
+    if (
+      cleanText(migratedTemplate?.status).toLowerCase() === "approved" &&
+      !isValidMetaTemplateName(migratedTemplate?.name)
+    ) {
+      return {
+        ...migratedTemplate,
+        status: "draft",
+        localDraft: true,
+        syncWarning: invalidMetaTemplateNameMessage(migratedTemplate?.name),
+      };
+    }
+
+    return migratedTemplate;
   });
 }
 
-function templateBodyParameterCount(body = "") {
-  const indexes = [];
-  String(body || "").replace(/\{\{\s*(\d+)\s*\}\}/g, (_match, rawIndex) => {
-    const index = Number(rawIndex);
-    if (Number.isInteger(index) && index > 0) indexes.push(index);
+function templateTranslationKey(template = {}) {
+  return `${cleanText(template.name).toLowerCase()}::${templateLanguageKey(template.language || "en_US")}`;
+}
+
+function metaTemplateBody(template = {}) {
+  const body = (Array.isArray(template.components) ? template.components : [])
+    .find((component) => cleanText(component.type).toUpperCase() === "BODY");
+  return cleanText(body?.text || template.body);
+}
+
+function normalizeMetaTemplate(template = {}, timestamp = nowIso(), existing = null) {
+  const name = cleanText(template.name);
+  const language = normalizeTemplateLanguage(template.language || "en_US");
+  const status = cleanText(template.status || "draft").toLowerCase();
+  const body = metaTemplateBody(template);
+  const parameterFormat = normalizeTemplateParameterFormat(
+    template.parameter_format || template.parameterFormat || existing?.parameterFormat,
+    inferTemplateParameterFormat(body)
+  );
+  return {
+    ...(existing || {}),
+    id: cleanText(existing?.id) || cleanText(template.id) || `wa_template_${stableHash(`${name}:${language}`)}`,
+    metaTemplateId: cleanText(template.id || existing?.metaTemplateId),
+    name,
+    language,
+    category: normalizeMetaTemplateCategory(template.category || existing?.category || "marketing"),
+    status,
+    header: templateHeaderFromComponents(template.components, template.header || existing?.header),
+    parameterFormat,
+    body,
+    variables: normalizeTemplateVariableLabels(body, existing?.variables || template.variables || []),
+    localDraft: status !== "approved",
+    source: "meta",
+    metaSyncedAt: timestamp,
+    createdAt: normalizeIsoDate(existing?.createdAt, timestamp),
+    updatedAt: timestamp,
+  };
+}
+
+function mergeSyncedMetaTemplates(existingTemplates = [], metaTemplates = [], timestamp = nowIso()) {
+  const existingRows = normalizeMessageTemplates(existingTemplates);
+  const existingByKey = new Map(existingRows.map((template) => [templateTranslationKey(template), template]));
+  const syncedKeys = new Set();
+  const syncedRows = [];
+
+  for (const row of metaTemplates) {
+    const key = templateTranslationKey(row);
+    if (!key.startsWith("::")) {
+      syncedKeys.add(key);
+      syncedRows.push(normalizeMetaTemplate(row, timestamp, existingByKey.get(key)));
+    }
+  }
+
+  const localRows = existingRows
+    .filter((template) => !syncedKeys.has(templateTranslationKey(template)))
+    .map((template) => {
+      const wasApprovedLocal = cleanText(template.status).toLowerCase() === "approved" && template.localDraft !== true;
+      if (!wasApprovedLocal) return template;
+      return {
+        ...template,
+        status: "draft",
+        localDraft: true,
+        updatedAt: timestamp,
+        syncWarning: "This template was not returned by the last Meta sync.",
+      };
+    });
+
+  return [...syncedRows, ...localRows];
+}
+
+function upsertMetaTemplateRecord(store = {}, row = {}, timestamp = nowIso(), patch = {}) {
+  const rows = normalizeMessageTemplates(store.messageTemplates);
+  const metaTemplateId = cleanText(row.id || row.metaTemplateId);
+  const key = templateTranslationKey(row);
+  let existingIndex = rows.findIndex((template) =>
+    metaTemplateId &&
+    cleanText(template.metaTemplateId || template.id) === metaTemplateId
+  );
+  if (existingIndex < 0) {
+    existingIndex = rows.findIndex((template) => templateTranslationKey(template) === key);
+  }
+
+  const existing = existingIndex >= 0 ? rows[existingIndex] : null;
+  const template = {
+    ...normalizeMetaTemplate(row, timestamp, existing),
+    ...patch,
+  };
+  template.localDraft = cleanText(template.status).toLowerCase() !== "approved";
+
+  if (existingIndex >= 0) rows[existingIndex] = template;
+  else rows.push(template);
+  store.messageTemplates = rows;
+  return template;
+}
+
+function templateBodyPlaceholderInfo(body = "") {
+  const tokens = [];
+  const numberedIndexes = [];
+  const namedLabels = [];
+  String(body || "").replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_match, rawToken) => {
+    const token = cleanText(rawToken);
+    if (!token) return "";
+    tokens.push(token);
+    if (/^\d+$/.test(token)) {
+      const index = Number(token);
+      if (Number.isInteger(index) && index > 0) numberedIndexes.push(index);
+    } else {
+      const name = normalizeNamedTemplateVariableName(token, namedLabels.length);
+      if (name && !namedLabels.includes(name)) namedLabels.push(name);
+    }
     return "";
   });
-  return indexes.length ? Math.max(...indexes) : null;
+  return {
+    tokens,
+    hasNumbered: numberedIndexes.length > 0,
+    hasNamed: namedLabels.length > 0,
+    numberedIndexes,
+    numberedMax: numberedIndexes.length ? Math.max(...numberedIndexes) : 0,
+    namedLabels,
+  };
+}
+
+function templateBodyParameterCount(body = "") {
+  const info = templateBodyPlaceholderInfo(body);
+  if (info.numberedMax) return info.numberedMax;
+  return info.namedLabels.length || null;
 }
 
 function templateExpectedBodyParameterCount(template = {}) {
@@ -783,8 +1233,10 @@ function defaultTemplateVariableName(index) {
 
 function normalizeTemplateVariableLabels(body = "", variables = []) {
   const labels = Array.isArray(variables) ? variables.map(cleanText).filter(Boolean) : [];
-  const bodyCount = templateBodyParameterCount(body);
-  const expected = bodyCount !== null ? bodyCount : labels.length;
+  const info = templateBodyPlaceholderInfo(body);
+  if (info.hasNamed && !info.hasNumbered) return info.namedLabels;
+
+  const expected = info.numberedMax || labels.length;
   if (!expected) return [];
 
   return Array.from({ length: expected }, (_item, index) =>
@@ -792,31 +1244,261 @@ function normalizeTemplateVariableLabels(body = "", variables = []) {
   );
 }
 
+function normalizeNamedTemplateVariableName(value, index) {
+  const text = cleanText(value)
+    .replace(/^\{\{\s*/, "")
+    .replace(/\s*\}\}$/, "")
+    .replace(/[^A-Za-z0-9_]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toLowerCase();
+  return text || defaultTemplateVariableName(index);
+}
+
+function inferTemplateParameterFormat(body = "") {
+  const info = templateBodyPlaceholderInfo(body);
+  return info.hasNamed && !info.hasNumbered ? "named" : "positional";
+}
+
+function normalizeTemplateParameterFormat(value, fallback = "positional") {
+  const text = cleanText(value).toLowerCase();
+  if (META_TEMPLATE_PARAMETER_FORMATS.has(text)) return text;
+  return META_TEMPLATE_PARAMETER_FORMATS.has(fallback) ? fallback : "positional";
+}
+
+function normalizeTemplateBodyForMeta(body = "", variables = []) {
+  const text = cleanMessageText(body);
+  const suppliedLabels = Array.isArray(variables)
+    ? variables.map((item, index) => normalizeNamedTemplateVariableName(item, index)).filter(Boolean)
+    : [];
+  const info = templateBodyPlaceholderInfo(text);
+
+  if (!info.tokens.length) {
+    return { body: text, variables: [], parameterCount: 0, parameterFormat: "positional" };
+  }
+
+  if (info.hasNumbered && info.hasNamed) {
+    throw new Error("Use either numbered placeholders like {{1}} or named placeholders like {{customer_name}}, not both in the same template.");
+  }
+
+  if (info.hasNumbered) {
+    const maxIndex = info.numberedMax;
+    for (let index = 1; index <= maxIndex; index += 1) {
+      if (!info.numberedIndexes.includes(index)) {
+        throw new Error("Meta template placeholders must be sequential. Use {{1}}, {{2}}, {{3}} without skipping a number.");
+      }
+    }
+    return {
+      body: text.replace(/\{\{\s*(\d+)\s*\}\}/g, (_match, rawIndex) => `{{${Number(rawIndex)}}}`),
+      variables: normalizeTemplateVariableLabels(text, suppliedLabels),
+      parameterCount: maxIndex,
+      parameterFormat: "positional",
+    };
+  }
+
+  const namedIndexes = new Map();
+  const labels = [];
+  let nextIndex = 1;
+  const normalizedBody = text.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_match, rawToken) => {
+    const variableName = normalizeNamedTemplateVariableName(rawToken, nextIndex - 1);
+    if (!namedIndexes.has(variableName)) {
+      namedIndexes.set(variableName, variableName);
+      labels.push(variableName);
+      nextIndex += 1;
+    }
+    return `{{${namedIndexes.get(variableName)}}}`;
+  });
+
+  return {
+    body: normalizedBody,
+    variables: labels,
+    parameterCount: labels.length,
+    parameterFormat: "named",
+  };
+}
+
+function templateExampleValue(label, index) {
+  const text = cleanText(label).toLowerCase();
+  if (/name|customer|contact/.test(text)) return "Ahmed Ali";
+  if (/phone|mobile|whatsapp/.test(text)) return "201001112222";
+  if (/code|otp|pin/.test(text)) return "123456";
+  if (/order|invoice|booking|reference|ref/.test(text)) return "A1001";
+  if (/date|day/.test(text)) return "October 15";
+  if (/time/.test(text)) return "10:30 AM";
+  if (/amount|price|total|cost/.test(text)) return "250 EGP";
+  if (/stage|status/.test(text)) return "Interested";
+  return `Sample ${index + 1}`;
+}
+
+function templateHeaderSampleHandleFromInput(input = {}) {
+  return cleanText(
+    input.headerSampleHandle ||
+    input.templateHeaderSampleHandle ||
+    input.header?.sampleHandle ||
+    input.header?.exampleHandle ||
+    input.header?.handle ||
+    input.header?.example?.header_handle?.[0]
+  );
+}
+
+function buildMetaTemplateCreationPayload(input = {}) {
+  const name = cleanText(input.name);
+  if (!name) throw new Error("Template name is required.");
+  if (!isValidMetaTemplateName(name)) throw new Error(invalidMetaTemplateNameMessage(name));
+
+  const language = normalizeTemplateLanguage(input.language || "en_US");
+  if (!isValidMetaTemplateLanguageCode(language)) {
+    throw new Error(`Template language "${cleanText(input.language)}" is not a valid Meta language code. Use a code like en_US.`);
+  }
+
+  const category = normalizeMetaTemplateCategory(input.category || "marketing");
+  if (category === "authentication") {
+    throw new Error("Authentication templates must use Meta's OTP template format. Create Marketing or Utility templates from this form for now.");
+  }
+
+  const normalized = normalizeTemplateBodyForMeta(input.body, input.variables);
+  if (!normalized.body) throw new Error("Template body is required.");
+  assertMetaTemplateBodyLength(normalized.body);
+
+  const header = normalizeTemplateHeader(input);
+  const components = [];
+  if (header?.type === "image") {
+    const sampleHandle = templateHeaderSampleHandleFromInput(input);
+    if (!sampleHandle) {
+      throw new Error("Select a JPG or PNG image for this template header before submitting it to Meta.");
+    }
+    components.push({
+      type: "HEADER",
+      format: "IMAGE",
+      example: { header_handle: [sampleHandle] },
+    });
+  }
+
+  const bodyComponent = {
+    type: "BODY",
+    text: normalized.body,
+  };
+  if (normalized.parameterCount > 0) {
+    bodyComponent.example = normalized.parameterFormat === "named"
+      ? {
+        body_text_named_params: normalized.variables.map((name, index) => ({
+          param_name: name,
+          example: templateExampleValue(name, index),
+        })),
+      }
+      : {
+        body_text: [normalized.variables.map(templateExampleValue)],
+      };
+  }
+  components.push(bodyComponent);
+
+  return {
+    payload: {
+      name,
+      language,
+      category: category.toUpperCase(),
+      components,
+      ...(normalized.parameterCount > 0 ? { parameter_format: normalized.parameterFormat.toUpperCase() } : {}),
+    },
+    normalized: {
+      name,
+      language,
+      category,
+      header,
+      parameterFormat: normalized.parameterFormat,
+      body: normalized.body,
+      variables: normalized.variables,
+    },
+  };
+}
+
 function findMessageTemplate(store = {}, templateName, language) {
   const name = cleanText(templateName).toLowerCase();
-  const lang = cleanText(language).toLowerCase();
+  const lang = language ? templateLanguageKey(language) : "";
   if (!name) return null;
 
   const templates = Array.isArray(store.messageTemplates) ? store.messageTemplates : [];
   return templates.find((template) =>
     cleanText(template.name).toLowerCase() === name &&
-    (!lang || cleanText(template.language).toLowerCase() === lang)
+    (!lang || templateLanguageKey(template.language || "en_US") === lang)
   ) || templates.find((template) => cleanText(template.name).toLowerCase() === name) || null;
 }
 
-function normalizeTemplateVariablesForSend({ store, templateName, language, variables = [], components } = {}) {
+function findExactMessageTemplate(store = {}, templateName, language) {
+  const name = cleanText(templateName).toLowerCase();
+  const lang = templateLanguageKey(language || "en_US");
+  if (!name) return null;
+
+  const templates = Array.isArray(store.messageTemplates) ? store.messageTemplates : [];
+  return templates.find((template) =>
+    cleanText(template.name).toLowerCase() === name &&
+    templateLanguageKey(template.language || "en_US") === lang
+  ) || null;
+}
+
+function campaignConfigurationError(message, reason = "campaign_configuration_error", status = 400) {
+  const err = new Error(message);
+  err.status = status;
+  err.reason = reason;
+  err.isCampaignConfigurationError = true;
+  return err;
+}
+
+function validateTemplateForSend(store = {}, templateName, language = "en_US") {
+  const name = cleanText(templateName);
+  const lang = normalizeTemplateLanguage(language || "en_US");
+  if (!name) throw new Error("Template name is required.");
+  if (!isValidMetaTemplateName(name)) {
+    throw campaignConfigurationError(
+      invalidMetaTemplateNameMessage(name),
+      "template_invalid_name"
+    );
+  }
+  if (!isValidMetaTemplateLanguageCode(lang)) {
+    throw campaignConfigurationError(
+      `Template language "${cleanText(language)}" is not a valid Meta language code. Use a code like en_US.`,
+      "template_invalid_language"
+    );
+  }
+
+  const exact = findExactMessageTemplate(store, name, lang);
+  if (!exact) {
+    const templates = Array.isArray(store.messageTemplates) ? store.messageTemplates : [];
+    const translations = templates
+      .filter((template) => cleanText(template.name).toLowerCase() === name.toLowerCase())
+      .map((template) => cleanText(template.language || "en_US"))
+      .filter(Boolean);
+    const suffix = translations.length
+      ? ` Saved translation${translations.length === 1 ? "" : "s"}: ${Array.from(new Set(translations)).join(", ")}.`
+      : "";
+    throw campaignConfigurationError(
+      `Template "${name}" is not saved as an approved ${lang} translation in this CRM.${suffix} Sync templates from Meta or choose the exact approved language.`,
+      "template_not_saved_translation"
+    );
+  }
+
+  if (cleanText(exact.status).toLowerCase() !== "approved" || exact.localDraft === true) {
+    throw campaignConfigurationError(
+      `Template "${name}" (${lang}) is saved as a draft or local-only template. Sync approved templates from Meta before sending.`,
+      "template_not_approved_translation"
+    );
+  }
+
+  return exact;
+}
+
+function normalizeTemplateVariablesForSend({ store, template, templateName, language, variables = [], components } = {}) {
   const values = Array.isArray(variables) ? variables.map((value) => String(value ?? "")) : [];
   if (Array.isArray(components) && components.length) return values;
 
-  const template = findMessageTemplate(store, templateName, language);
-  if (!template) return values;
+  const resolvedTemplate = template || findExactMessageTemplate(store, templateName, language);
+  if (!resolvedTemplate) return values;
 
-  const expected = templateExpectedBodyParameterCount(template);
+  const expected = templateExpectedBodyParameterCount(resolvedTemplate);
   if (expected === 0) return [];
   if (values.length === expected) return values;
 
   throw new Error(
-    `Template "${template.name}" (${template.language || cleanText(language) || "default language"}) expects ` +
+    `Template "${resolvedTemplate.name}" (${resolvedTemplate.language || cleanText(language) || "default language"}) expects ` +
     `${expected} body variable${expected === 1 ? "" : "s"}, but ${values.length} ` +
     `${values.length === 1 ? "was" : "were"} provided. Update the send variables to match the approved Meta template.`
   );
@@ -847,6 +1529,34 @@ function templateParameterMismatchError(err, payload = {}) {
   return next;
 }
 
+function isTemplateTranslationMissingError(err) {
+  const code = Number(err?.responseData?.error?.code || err?.code || 0);
+  return code === 132001 || /template name does not exist in the translation/i.test(cleanText(err?.message));
+}
+
+function templateTranslationMissingError(err, payload = {}) {
+  if (!isTemplateTranslationMissingError(err)) return err;
+  const name = cleanText(payload.template?.name) || "selected template";
+  const language = cleanText(payload.template?.language?.code) || "selected language";
+  const next = campaignConfigurationError(
+    `WhatsApp template "${name}" is not approved or does not exist for language "${language}" in Meta. Sync templates from Meta, choose the exact approved language, or approve that translation in WhatsApp Manager.`,
+    "template_translation_missing",
+    err.status || 400
+  );
+  next.responseData = err.responseData;
+  next.cause = err;
+  return next;
+}
+
+function normalizeTemplateSendError(err, payload = {}) {
+  return templateTranslationMissingError(templateParameterMismatchError(err, payload), payload);
+}
+
+function isCampaignConfigurationError(err) {
+  return Boolean(err?.isCampaignConfigurationError) ||
+    /^template_/.test(cleanText(err?.reason));
+}
+
 function ensureDir(dirPath) {
   if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true });
 }
@@ -868,6 +1578,16 @@ function writeJsonFile(filePath, value) {
 
 function mergeStore(raw) {
   const fallback = defaultStore();
+  const legacyMetaAppId = cleanText(
+    raw?.settings?.cloud?.metaAppId ||
+    raw?.settings?.cloud?.meta_app_id ||
+    raw?.settings?.cloud?.appId ||
+    raw?.settings?.cloud?.app_id ||
+    raw?.settings?.metaAppId ||
+    raw?.settings?.meta_app_id ||
+    raw?.metaAppId ||
+    raw?.meta_app_id
+  );
   const store = {
     ...fallback,
     ...(raw || {}),
@@ -884,6 +1604,7 @@ function mergeStore(raw) {
   store.contacts = Array.isArray(store.contacts) ? store.contacts : [];
   store.conversations = Array.isArray(store.conversations) ? store.conversations : [];
   store.messages = Array.isArray(store.messages) ? store.messages : [];
+  backfillBusinessScopedUserIds(store);
   store.messageTemplates = normalizeMessageTemplates(store.messageTemplates);
   store.tags = Array.isArray(store.tags) ? store.tags : [];
   store.notes = Array.isArray(store.notes) ? store.notes : [];
@@ -901,8 +1622,12 @@ function mergeStore(raw) {
     graphUsage: store.apiUsage?.graphUsage || {},
     requestErrors: Array.isArray(store.apiUsage?.requestErrors) ? store.apiUsage.requestErrors : [],
   };
+  store.webhookDiagnostics = normalizeWebhookDiagnostics(store.webhookDiagnostics);
   store.processedEvents = Array.isArray(store.processedEvents) ? store.processedEvents : [];
   store.settings.webhook.publicUrl = normalizeWebhookPublicUrl(store.settings.webhook.publicUrl);
+  if (legacyMetaAppId && !cleanText(store.settings.cloud.metaAppId)) {
+    store.settings.cloud.metaAppId = legacyMetaAppId;
+  }
   if (
     store.settings.mode === "not_configured" &&
     store.settings.cloud.apiVersion === "v20.0" &&
@@ -960,6 +1685,23 @@ function envValue(...names) {
   return "";
 }
 
+function firstTextValue(...values) {
+  for (const value of values) {
+    const text = cleanText(value);
+    if (text) return text;
+  }
+  return "";
+}
+
+function metaAppIdFromInput(input = {}) {
+  return firstTextValue(
+    input.metaAppId,
+    input.meta_app_id,
+    input.appId,
+    input.app_id
+  );
+}
+
 function sourceLabel(envName, stored) {
   if (envName) return "env";
   if (stored) return "stored";
@@ -967,16 +1709,41 @@ function sourceLabel(envName, stored) {
 }
 
 function graphErrorDetails(response) {
-  const data = response?.data;
-  if (Buffer.isBuffer(data)) {
-    try {
-      const parsed = JSON.parse(data.toString("utf8"));
-      return parsed?.error?.message || response.statusText || "WhatsApp API request failed";
-    } catch (_) {
-      return response.statusText || "WhatsApp API request failed";
+  const parseData = (value) => {
+    if (Buffer.isBuffer(value)) {
+      try {
+        return JSON.parse(value.toString("utf8"));
+      } catch (_) {
+        return { error: { message: value.toString("utf8") } };
+      }
     }
-  }
-  return data?.error?.message || response.statusText || "WhatsApp API request failed";
+    if (typeof value === "string") {
+      try {
+        return JSON.parse(value);
+      } catch (_) {
+        return { error: { message: value } };
+      }
+    }
+    return value && typeof value === "object" ? value : {};
+  };
+  const data = parseData(response?.data);
+  const error = data?.error && typeof data.error === "object" ? data.error : {};
+  const details = error.error_data && typeof error.error_data === "object"
+    ? error.error_data.details || error.error_data.message
+    : error.error_data;
+  const parts = [
+    error.message,
+    details,
+    error.error_user_title,
+    error.error_user_msg,
+    data.message,
+    response?.statusText,
+  ]
+    .map(cleanText)
+    .filter(Boolean)
+    .filter((item, index, list) => list.findIndex((other) => other.toLowerCase() === item.toLowerCase()) === index);
+  if (parts.length) return parts.join(": ");
+  return "WhatsApp API request failed";
 }
 
 function delay(ms) {
@@ -990,6 +1757,54 @@ function graphEndpointHost(url) {
     return "Meta endpoint";
   }
 }
+
+function isDnsResolutionError(err) {
+  const code = cleanText(err?.code).toUpperCase();
+  const message = cleanText(err?.message);
+  return code === "ENOTFOUND" || code === "EAI_AGAIN" || /ENOTFOUND|getaddrinfo|EAI_AGAIN/i.test(message);
+}
+
+function createResilientGraphLookup({ lookup = dns.lookup.bind(dns), resolve4 = dns.resolve4.bind(dns) } = {}) {
+  return function resilientGraphLookup(hostname, options, callback) {
+    const opts = typeof options === "number"
+      ? { family: options }
+      : { ...(options || {}) };
+    const wantsAll = Boolean(opts.all);
+    const lookupOptions = {
+      ...opts,
+      family: opts.family || 4,
+      all: wantsAll,
+    };
+
+    lookup(hostname, lookupOptions, (err, address, family) => {
+      if (!err) {
+        callback(null, address, family);
+        return;
+      }
+      if (!isDnsResolutionError(err)) {
+        callback(err);
+        return;
+      }
+
+      resolve4(hostname, (fallbackErr, addresses = []) => {
+        const resolved = Array.isArray(addresses) ? addresses.filter(Boolean) : [];
+        if (!fallbackErr && resolved.length) {
+          if (wantsAll) {
+            callback(null, resolved.map((item) => ({ address: item, family: 4 })));
+          } else {
+            callback(null, resolved[0], 4);
+          }
+          return;
+        }
+        callback(err);
+      });
+    });
+  };
+}
+
+const resilientGraphLookup = createResilientGraphLookup();
+const graphHttpAgent = new http.Agent({ family: 4, lookup: resilientGraphLookup });
+const graphHttpsAgent = new https.Agent({ family: 4, lookup: resilientGraphLookup });
 
 function isGraphTransportError(err) {
   if (!err || err.status || err.response) return false;
@@ -1171,6 +1986,8 @@ async function defaultGraphRequest({ method = "GET", url, data, headers = {}, re
         headers,
         responseType,
         timeout,
+        httpAgent: graphHttpAgent,
+        httpsAgent: graphHttpsAgent,
         maxBodyLength: Infinity,
         maxContentLength: Infinity,
         validateStatus: () => true,
@@ -1315,12 +2132,46 @@ function publicContactRecord(contact = {}) {
   return publicContact;
 }
 
+function backfillBusinessScopedUserIds(store = {}) {
+  const contactsById = new Map((store.contacts || []).map((contact) => [contact.id, contact]));
+  const conversationsById = new Map((store.conversations || []).map((conversation) => [conversation.id, conversation]));
+
+  for (const message of store.messages || []) {
+    const identity = normalizeRecipientIdentity({
+      userId: message.userId || message.fromUserId || message.raw?.from_user_id || message.raw?.user_id,
+      parentUserId: message.parentUserId || message.fromParentUserId || message.raw?.from_parent_user_id || message.raw?.parent_user_id,
+      phone: message.raw?.from,
+    });
+    if (!identity.userId && !identity.parentUserId) continue;
+
+    if (identity.userId && !message.userId) message.userId = identity.userId;
+    if (identity.parentUserId && !message.parentUserId) message.parentUserId = identity.parentUserId;
+
+    const contact = contactsById.get(message.contactId);
+    if (contact) {
+      if (identity.userId && !contact.userId) contact.userId = identity.userId;
+      if (identity.parentUserId && !contact.parentUserId) contact.parentUserId = identity.parentUserId;
+      if (!contact.name && identity.userId) contact.name = identity.userId;
+    }
+
+    const conversation = conversationsById.get(message.conversationId);
+    if (conversation) {
+      if (identity.userId && !conversation.userId) conversation.userId = identity.userId;
+      if (identity.parentUserId && !conversation.parentUserId) conversation.parentUserId = identity.parentUserId;
+      if (!conversation.title && identity.userId) conversation.title = identity.userId;
+    }
+  }
+}
+
 function contactExportRow(contact = {}, conversations = []) {
   const conversation = conversations.find((item) => item.contactId === contact.id);
   return {
     name: contact.name || "",
     phone: contact.phone || "",
     whatsapp_id: contact.whatsappId || "",
+    whatsapp_user_id: contact.userId || "",
+    whatsapp_parent_user_id: contact.parentUserId || "",
+    whatsapp_username: contact.username || "",
     tags: (contact.tags || []).join(" | "),
     source: contact.source || "",
     lead_stage: contact.leadStage || "New",
@@ -1448,29 +2299,24 @@ function exportContactsRows(contacts, conversations, format = "csv") {
   return XLSX.utils.sheet_to_csv(worksheet);
 }
 
-function buildTextMessagePayload({ to, body, previewUrl = false }) {
-  const phone = normalizePhone(to);
+function buildTextMessagePayload({ to, recipient, userId, body, previewUrl = false }) {
   const text = cleanMessageText(body);
-  if (!phone) throw new Error("A valid WhatsApp phone number is required.");
   if (!text) throw new Error("Message text is required.");
-  return {
+  return assignPayloadRecipient({
     messaging_product: "whatsapp",
     recipient_type: "individual",
-    to: phone,
     type: "text",
     text: {
       preview_url: Boolean(previewUrl),
       body: text,
     },
-  };
+  }, { to, recipient, userId });
 }
 
-function buildMediaMessagePayload({ to, mediaType = "image", mediaId, mediaUrl, caption = "", filename = "" }) {
-  const phone = normalizePhone(to);
+function buildMediaMessagePayload({ to, recipient, userId, mediaType = "image", mediaId, mediaUrl, caption = "", filename = "" }) {
   const type = cleanText(mediaType || "image").toLowerCase();
   const id = cleanText(mediaId);
   const link = cleanText(mediaUrl);
-  if (!phone) throw new Error("A valid WhatsApp phone number is required.");
   if (!MEDIA_MESSAGE_TYPES.has(type)) throw new Error("Unsupported WhatsApp media type.");
   if (!id && !link) throw new Error("A WhatsApp media ID or public media URL is required.");
 
@@ -1479,43 +2325,68 @@ function buildMediaMessagePayload({ to, mediaType = "image", mediaId, mediaUrl, 
   if (text && ["image", "video", "document"].includes(type)) mediaObject.caption = text;
   if (type === "document" && filename) mediaObject.filename = cleanFilename(filename);
 
-  return {
+  return assignPayloadRecipient({
     messaging_product: "whatsapp",
     recipient_type: "individual",
-    to: phone,
     type,
     [type]: mediaObject,
+  }, { to, recipient, userId });
+}
+
+function templateHeaderMediaParameter(media = {}) {
+  const id = cleanText(media.id || media.mediaId);
+  const link = cleanText(media.link || media.url || media.mediaUrl);
+  if (!id && !link) return null;
+  return {
+    type: "image",
+    image: id ? { id } : { link },
   };
 }
 
-function buildTemplateMessagePayload({ to, templateName, language = "en_US", variables = [], components }) {
-  const phone = normalizePhone(to);
+function buildTemplateMessagePayload({ to, recipient, userId, templateName, language = "en_US", variables = [], components, parameterFormat, variableNames = [], headerMedia }) {
   const name = cleanText(templateName);
-  if (!phone) throw new Error("A valid WhatsApp phone number is required.");
   if (!name) throw new Error("Template name is required.");
+  if (!isValidMetaTemplateName(name)) throw new Error(invalidMetaTemplateNameMessage(name));
+  const languageCode = normalizeTemplateLanguage(language || "en_US");
+  if (!isValidMetaTemplateLanguageCode(languageCode)) {
+    throw new Error(`Template language "${cleanText(language)}" is not a valid Meta language code. Use a code like en_US.`);
+  }
 
-  const payload = {
+  const payload = assignPayloadRecipient({
     messaging_product: "whatsapp",
-    to: phone,
     type: "template",
     template: {
       name,
-      language: { code: cleanText(language) || "en_US" },
+      language: { code: languageCode },
     },
-  };
+  }, { to, recipient, userId });
 
   if (Array.isArray(components) && components.length) {
     payload.template.components = components;
-  } else if (Array.isArray(variables) && variables.length) {
-    payload.template.components = [
-      {
+  } else {
+    const builtComponents = [];
+    const headerParameter = templateHeaderMediaParameter(headerMedia);
+    if (headerParameter) {
+      builtComponents.push({
+        type: "header",
+        parameters: [headerParameter],
+      });
+    }
+    if (Array.isArray(variables) && variables.length) {
+      const format = normalizeTemplateParameterFormat(parameterFormat);
+      const names = Array.isArray(variableNames)
+        ? variableNames.map((value, index) => normalizeNamedTemplateVariableName(value, index))
+        : [];
+      builtComponents.push({
         type: "body",
-        parameters: variables.map((value) => ({
+        parameters: variables.map((value, index) => ({
           type: "text",
+          ...(format === "named" && names[index] ? { parameter_name: names[index] } : {}),
           text: String(value ?? ""),
         })),
-      },
-    ];
+      });
+    }
+    if (builtComponents.length) payload.template.components = builtComponents;
   }
 
   return payload;
@@ -1523,16 +2394,24 @@ function buildTemplateMessagePayload({ to, templateName, language = "en_US", var
 
 function parseWebhookMessage(rawMessage = {}, contactProfile = {}) {
   const type = cleanText(rawMessage.type || "unknown");
+  const identity = normalizeRecipientIdentity({
+    phone: rawMessage.from || contactProfile.wa_id,
+    waId: contactProfile.wa_id,
+    userId: rawMessage.from_user_id || contactProfile.user_id,
+    parentUserId: rawMessage.from_parent_user_id || contactProfile.parent_user_id,
+  });
   const parsed = {
     whatsappMessageId: cleanText(rawMessage.id),
-    from: normalizePhone(rawMessage.from),
+    from: identity.phone,
+    fromUserId: identity.userId,
+    fromParentUserId: identity.parentUserId,
     timestamp: rawMessage.timestamp ? new Date(Number(rawMessage.timestamp) * 1000).toISOString() : nowIso(),
     type,
     body: "",
     media: null,
     interactive: null,
     raw: rawMessage,
-    profileName: cleanText(contactProfile?.profile?.name || contactProfile?.name),
+    profileName: cleanText(contactProfile?.profile?.name || contactProfile?.profile?.username || contactProfile?.name),
   };
 
   if (type === "text") {
@@ -1581,6 +2460,39 @@ function publicMedia(media) {
   return safe;
 }
 
+function outboundStatusPreview(status) {
+  const normalized = cleanText(status).toLowerCase();
+  const labels = {
+    queued: "Queued",
+    accepted: "API accepted",
+    sent: "Confirmed by WhatsApp",
+    delivered: "Delivered",
+    read: "Read",
+    failed: "Failed",
+  };
+  return labels[normalized] || "API accepted";
+}
+
+function conversationPreviewFromMessage(message = {}) {
+  if (!message) return "";
+  if (message.direction === "outbound") return outboundStatusPreview(message.status);
+
+  const body = cleanText(message.body);
+  if (body && !(message.media && body === `[${message.type}]`)) return body.slice(0, 180);
+  if (message.media?.filename) return message.media.filename;
+  if (message.media?.mimeType) return message.media.mimeType;
+  if (message.type && message.type !== "text") return `${message.type} message`;
+  return "";
+}
+
+function latestConversationMessage(store = {}, conversationId = "") {
+  const id = cleanText(conversationId);
+  if (!id) return null;
+  return (store.messages || [])
+    .filter((message) => message.conversationId === id)
+    .sort((a, b) => new Date(b.timestamp || b.createdAt || 0) - new Date(a.timestamp || a.createdAt || 0))[0] || null;
+}
+
 function publicMessage(message = {}) {
   return {
     ...message,
@@ -1600,6 +2512,8 @@ function buildWebhookMessageEvent({ message, contact, conversation }) {
       body: message.body,
       media: publicMedia(message.media),
       status: message.status,
+      userId: message.userId,
+      parentUserId: message.parentUserId,
       timestamp: message.timestamp,
     },
     contact: {
@@ -1607,12 +2521,16 @@ function buildWebhookMessageEvent({ message, contact, conversation }) {
       name: contact.name,
       phone: contact.phone,
       whatsappId: contact.whatsappId,
+      userId: contact.userId,
+      parentUserId: contact.parentUserId,
     },
     conversation: {
       id: conversation.id,
       title: conversation.title,
       phone: conversation.phone,
       whatsappId: conversation.whatsappId,
+      userId: conversation.userId,
+      parentUserId: conversation.parentUserId,
       unreadCount: conversation.unreadCount,
       status: conversation.status,
       leadStage: conversation.leadStage,
@@ -1623,14 +2541,27 @@ function buildWebhookMessageEvent({ message, contact, conversation }) {
   };
 }
 
-function publicConversation(conversation = {}, contact = {}) {
+function publicConversation(conversation = {}, contact = {}, latestMessage = null) {
+  const preview = conversationPreviewFromMessage(latestMessage);
   return {
     ...conversation,
+    lastMessagePreview: preview || conversation.lastMessagePreview || "",
+    lastMessageDirection: latestMessage?.direction || conversation.lastMessageDirection || "",
+    lastMessageStatus: latestMessage?.status || conversation.lastMessageStatus || "",
+    customerServiceWindow: customerServiceWindowInfo(conversation.lastInboundAt),
     contact: publicContactRecord(contact || {}),
   };
 }
 
-function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, graphRequest = defaultGraphRequest, featureFlags = {} } = {}) {
+function createWhatsAppCrmService({
+  userDataPath,
+  log = console,
+  safeStorage,
+  graphRequest = defaultGraphRequest,
+  featureFlags = {},
+  beforeOutboundMessage = null,
+  releaseOutboundMessage = null,
+} = {}) {
   const dataDir = path.join(userDataPath || process.cwd(), "whatsapp_crm");
   const storePath = path.join(dataDir, "crm.json");
   const secretsPath = path.join(dataDir, "secrets.json");
@@ -1664,6 +2595,20 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
       return await graphRequest(args);
     } catch (err) {
       throw normalizeGraphTransportError(err, args.url);
+    }
+  }
+
+  async function reserveOutboundMessage(input = {}, channel = "whatsapp") {
+    if (typeof beforeOutboundMessage !== "function") return null;
+    return beforeOutboundMessage({ input, channel });
+  }
+
+  async function refundOutboundMessage(reservation, err = null) {
+    if (!reservation || typeof releaseOutboundMessage !== "function") return;
+    try {
+      await releaseOutboundMessage(reservation, err);
+    } catch (refundErr) {
+      log.warn?.("Could not refund WhatsApp trial usage:", refundErr.message);
     }
   }
 
@@ -1872,6 +2817,286 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     return uploadMessageMedia(filePath, config, { ...input, mediaType: "image", label: "Message image" });
   }
 
+  function requireMetaAppIdForUpload(config = {}, label = "Meta media") {
+    const appId = cleanText(config.metaAppId);
+    if (!appId) {
+      throw new Error(
+        `Meta App ID is required to upload ${label.toLowerCase()} with the WhatsApp resumable upload API. ` +
+        "Enter the Meta App ID in WhatsApp CRM settings, save, then try again."
+      );
+    }
+    return appId;
+  }
+
+  async function uploadMetaResumableFileHandle(fileInfo, config, label = "Meta media") {
+    const appPath = requireMetaAppIdForUpload(config, label);
+    const createParams = new URLSearchParams({
+      file_length: String(fileInfo.size),
+      file_type: fileInfo.mimeType,
+      file_name: fileInfo.filename,
+    });
+    const createUrl = `https://graph.facebook.com/${config.apiVersion}/${encodeURIComponent(appPath)}/uploads?${createParams}`;
+    const uploadSession = await requestGraph({
+      method: "POST",
+      url: createUrl,
+      headers: { Authorization: `Bearer ${config.accessToken}` },
+      timeout: GRAPH_MEDIA_UPLOAD_TIMEOUT_MS,
+      retries: 0,
+    });
+    const uploadId = cleanText(uploadSession?.id);
+    if (!uploadId) throw new Error(`Meta did not return an upload session for this ${label.toLowerCase()}.`);
+
+    const uploadResult = await requestGraph({
+      method: "POST",
+      url: `https://graph.facebook.com/${config.apiVersion}/${uploadId}`,
+      data: fs.readFileSync(fileInfo.filePath),
+      headers: {
+        Authorization: `OAuth ${config.accessToken}`,
+        "Content-Type": fileInfo.mimeType,
+        file_offset: "0",
+      },
+      timeout: GRAPH_MEDIA_UPLOAD_TIMEOUT_MS,
+      retries: 0,
+    });
+    const handle = cleanText(uploadResult?.h || uploadResult?.handle || uploadResult?.file_handle);
+    if (!handle) throw new Error(`Meta did not return a media handle for this ${label.toLowerCase()}.`);
+    return handle;
+  }
+
+  function templateHeaderImagePathFromInput(input = {}) {
+    return cleanText(
+      input.headerImagePath ||
+      input.headerMediaPath ||
+      input.templateHeaderImagePath ||
+      input.templateHeaderMediaPath
+    );
+  }
+
+  function templateHeaderSampleFileInfoFromInput(input = {}, label = "Template header image") {
+    const directPath = templateHeaderImagePathFromInput(input);
+    if (directPath) {
+      return validateLocalImageFile(directPath, {
+        mimeType: templateHeaderImageMimeFromInput(input),
+        filename: templateHeaderImageFilenameFromInput(input),
+        label,
+      });
+    }
+
+    const media = templateHeaderMediaFromInput(input);
+    if (!media?.localPath) return null;
+    return validateLocalImageFile(media.localPath, {
+      mimeType: media.mimeType || templateHeaderImageMimeFromInput(input),
+      filename: media.filename || templateHeaderImageFilenameFromInput(input),
+      label,
+    });
+  }
+
+  async function prepareTemplateSubmissionInput(input = {}, config = {}) {
+    const header = normalizeTemplateHeader(input);
+    if (header?.type !== "image" || templateHeaderSampleHandleFromInput(input)) return input;
+
+    const fileInfo = templateHeaderSampleFileInfoFromInput(input);
+    if (!fileInfo) {
+      throw new Error("Select a JPG or PNG image for this template header before submitting it to Meta.");
+    }
+
+    const sampleHandle = await uploadMetaResumableFileHandle(fileInfo, config, "Template header image");
+    const media = normalizeTemplateHeaderMedia({
+      ...(header.media || {}),
+      localPath: fileInfo.filePath,
+      filename: fileInfo.filename,
+      mimeType: fileInfo.mimeType,
+      size: fileInfo.size,
+      source: "local",
+    });
+
+    return {
+      ...input,
+      headerSampleHandle: sampleHandle,
+      templateHeaderImagePath: fileInfo.filePath,
+      templateHeaderImageFilename: fileInfo.filename,
+      templateHeaderImageMimeType: fileInfo.mimeType,
+      templateHeaderMedia: media,
+      header: {
+        type: "image",
+        format: "IMAGE",
+        media,
+        sampleHandle,
+      },
+    };
+  }
+
+  function templateHeaderImageFilenameFromInput(input = {}) {
+    return cleanText(
+      input.headerImageFilename ||
+      input.headerMediaFilename ||
+      input.templateHeaderImageFilename ||
+      input.templateHeaderMediaFilename ||
+      input.filename
+    );
+  }
+
+  function templateHeaderImageMimeFromInput(input = {}) {
+    return cleanText(
+      input.headerImageMimeType ||
+      input.headerMediaMimeType ||
+      input.templateHeaderImageMimeType ||
+      input.templateHeaderMediaMimeType ||
+      input.mimeType
+    );
+  }
+
+  function templateHeaderMediaFromInput(input = {}, template = {}) {
+    return normalizeTemplateHeaderMedia(
+      input.headerMedia ||
+      input.templateHeaderMedia ||
+      input.headerImage ||
+      input.templateHeaderImage ||
+      {
+        id: input.headerImageId || input.headerMediaId || input.templateHeaderImageId || input.templateHeaderMediaId,
+        url: input.headerImageUrl || input.headerMediaUrl || input.templateHeaderImageUrl || input.templateHeaderMediaUrl,
+        filename: templateHeaderImageFilenameFromInput(input),
+        mimeType: templateHeaderImageMimeFromInput(input),
+      }
+    ) || normalizeTemplateHeaderMedia(template?.header?.media);
+  }
+
+  function hasTemplateHeaderMediaInput(input = {}) {
+    return Boolean(
+      templateHeaderImagePathFromInput(input) ||
+      cleanText(input.headerImageId || input.headerMediaId || input.templateHeaderImageId || input.templateHeaderMediaId) ||
+      cleanText(input.headerImageUrl || input.headerMediaUrl || input.templateHeaderImageUrl || input.templateHeaderMediaUrl) ||
+      normalizeTemplateHeaderMedia(input.headerMedia || input.templateHeaderMedia || input.headerImage || input.templateHeaderImage)
+    );
+  }
+
+  function saveTemplateHeaderImage(input = {}, existingTemplate = null, id = "", timestamp = nowIso()) {
+    const header = normalizeTemplateHeader(input, existingTemplate?.header);
+    if (!header) return null;
+
+    const filePath = templateHeaderImagePathFromInput(input);
+    const clearMedia = normalizeBoolean(input.clearTemplateHeaderImage || input.clearHeaderMedia, false);
+    let media = clearMedia
+      ? null
+      : normalizeTemplateHeaderMedia(
+        input.headerMedia ||
+        input.templateHeaderMedia ||
+        input.headerImage ||
+        input.templateHeaderImage ||
+        header.media ||
+        existingTemplate?.header?.media
+      );
+
+    if (filePath) {
+      const fileInfo = validateLocalImageFile(filePath, {
+        mimeType: templateHeaderImageMimeFromInput(input),
+        filename: templateHeaderImageFilenameFromInput(input),
+        label: "Template header image",
+      });
+      media = copyLocalImageToMediaStore(fileInfo, {
+        localId: `wa_template_header_${stableHash(`${id}:${fileInfo.filePath}:${timestamp}`)}`,
+      });
+      media.source = "local";
+    }
+
+    return {
+      type: header.type,
+      format: header.format,
+      ...(media ? { media: normalizeTemplateHeaderMedia(media) } : {}),
+    };
+  }
+
+  function prepareCampaignTemplateHeaderMedia(input = {}, template = {}, timestamp = nowIso()) {
+    if (!templateHasImageHeader(template)) {
+      if (hasTemplateHeaderMediaInput(input)) throw new Error("Selected template does not use an image header.");
+      return null;
+    }
+
+    const filePath = templateHeaderImagePathFromInput(input);
+    if (filePath) {
+      const fileInfo = validateLocalImageFile(filePath, {
+        mimeType: templateHeaderImageMimeFromInput(input),
+        filename: templateHeaderImageFilenameFromInput(input),
+        label: "Campaign template header image",
+      });
+      const saved = copyLocalImageToMediaStore(fileInfo, {
+        localId: `wa_campaign_template_header_${stableHash(`${template.name}:${fileInfo.filePath}:${timestamp}`)}`,
+      });
+      saved.source = "campaign";
+      return normalizeTemplateHeaderMedia(saved);
+    }
+
+    const media = templateHeaderMediaFromInput(input, template);
+    if (media?.localPath || media?.id || media?.url || media?.localId) return media;
+    throw new Error("Select an image for this template header before scheduling.");
+  }
+
+  async function prepareTemplateHeaderImageForSend(input = {}, template = {}, config = {}) {
+    if (Array.isArray(input.components) && input.components.length) return null;
+
+    if (!templateHasImageHeader(template)) {
+      if (hasTemplateHeaderMediaInput(input)) throw new Error("Selected template does not use an image header.");
+      return null;
+    }
+
+    const filePath = templateHeaderImagePathFromInput(input);
+    if (filePath) {
+      const uploaded = await uploadMessageMedia(filePath, config, {
+        mediaType: "image",
+        mimeType: templateHeaderImageMimeFromInput(input),
+        filename: templateHeaderImageFilenameFromInput(input),
+        label: "Template header image",
+      });
+      return {
+        payloadMedia: { id: uploaded.id },
+        messageMedia: {
+          id: uploaded.id,
+          ...copyLocalImageToMediaStore(uploaded, { mediaId: uploaded.id }),
+          caption: "",
+          source: "template_header_upload",
+        },
+      };
+    }
+
+    const media = templateHeaderMediaFromInput(input, template);
+    if (media?.localPath) {
+      const uploaded = await uploadMessageMedia(media.localPath, config, {
+        mediaType: "image",
+        mimeType: media.mimeType,
+        filename: media.filename,
+        label: "Template header image",
+      });
+      return {
+        payloadMedia: { id: uploaded.id },
+        messageMedia: {
+          id: uploaded.id,
+          ...copyLocalImageToMediaStore(uploaded, { mediaId: uploaded.id }),
+          caption: "",
+          source: "template_header_upload",
+        },
+      };
+    }
+
+    if (media?.id || media?.url) {
+      return {
+        payloadMedia: media.id ? { id: media.id } : { link: media.url },
+        messageMedia: {
+          id: media.id || "",
+          url: media.url || "",
+          mimeType: media.mimeType || "image/jpeg",
+          mediaType: "image",
+          filename: media.filename,
+          localId: media.localId || "",
+          localUrl: media.localId ? mediaLocalUrl(media.localId) : media.localUrl || "",
+          caption: "",
+          source: media.id ? "media_id" : "url",
+        },
+      };
+    }
+
+    throw new Error("Select an image for this template header before sending.");
+  }
+
   async function downloadAndStoreMedia(media = {}, messageType = "image", store = readStore()) {
     const mediaId = cleanText(media.id);
     if (!mediaId) return media;
@@ -1976,6 +3201,8 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     const config = resolveCloudConfig(store);
     store.settings.cloud.apiVersion = config.apiVersion || DEFAULT_API_VERSION;
     store.settings.cloud.metaAppId = config.metaAppId || "";
+    store.settings.cloud.metaAppIdConfigured = Boolean(config.metaAppId);
+    store.settings.cloud.metaAppIdSource = config.sources.metaAppId;
     store.settings.cloud.wabaId = config.wabaId || "";
     store.settings.cloud.phoneNumberId = config.phoneNumberId || "";
     store.settings.cloud.accessTokenConfigured = Boolean(config.accessToken);
@@ -2013,9 +3240,18 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
       store.settings.mode = mode;
     }
 
+    const rootMetaAppId = metaAppIdFromInput(input);
+    if (rootMetaAppId) {
+      store.settings.cloud.metaAppId = rootMetaAppId;
+    }
+
     if (input.cloud && typeof input.cloud === "object") {
       store.settings.cloud.apiVersion = cleanText(input.cloud.apiVersion || store.settings.cloud.apiVersion || DEFAULT_API_VERSION);
-      store.settings.cloud.metaAppId = cleanText(input.cloud.metaAppId || store.settings.cloud.metaAppId);
+      store.settings.cloud.metaAppId = firstTextValue(
+        metaAppIdFromInput(input.cloud),
+        metaAppIdFromInput(input),
+        store.settings.cloud.metaAppId
+      );
       store.settings.cloud.wabaId = cleanText(input.cloud.wabaId || store.settings.cloud.wabaId);
       store.settings.cloud.phoneNumberId = cleanText(input.cloud.phoneNumberId || store.settings.cloud.phoneNumberId);
 
@@ -2084,6 +3320,7 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     const refreshed = refreshConfigFlags(store);
     const settings = refreshed.settings;
     const webhook = settings.webhook || {};
+    const diagnostics = normalizeWebhookDiagnostics(refreshed.webhookDiagnostics);
     const publicUrl = cleanText(webhook.publicUrl);
     const localUrl = cleanText(webhook.localUrl);
     const publicInfo = webhookUrlInfo(publicUrl);
@@ -2146,6 +3383,14 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
       verificationMatchesPublicUrl,
       lastEventAt: webhook.lastEventAt || "",
       lastSignatureErrorAt: webhook.lastSignatureErrorAt || "",
+      lastStatusAt: diagnostics.lastStatusAt || "",
+      lastMatchedStatusAt: diagnostics.lastMatchedStatusAt || "",
+      lastUnmatchedStatusAt: diagnostics.lastUnmatchedStatusAt || "",
+      lastStatusMessageId: diagnostics.lastStatusMessageId || "",
+      lastMatchedStatusMessageId: diagnostics.lastMatchedStatusMessageId || "",
+      lastUnmatchedStatusMessageId: diagnostics.lastUnmatchedStatusMessageId || "",
+      recentStatusEvents: diagnostics.recentStatusEvents.slice(-10),
+      unmatchedStatusEvents: diagnostics.unmatchedStatusEvents.slice(-10),
       lastCallbackTestAt: webhook.lastCallbackTestAt || "",
       lastCallbackTestUrl,
       lastCallbackTestStatus: webhook.lastCallbackTestStatus || "not_checked",
@@ -2155,6 +3400,172 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
       status: blockingIssues.length ? "blocked" : issues.some((issue) => issue.severity === "warning") ? "needs_check" : "ready",
       issues,
     };
+  }
+
+  function hasIsoTimeAtOrAfter(value, reference) {
+    const time = new Date(value || "").getTime();
+    const referenceTime = new Date(reference || "").getTime();
+    return Number.isFinite(time) && Number.isFinite(referenceTime) && time >= referenceTime;
+  }
+
+  function secondsSinceIso(value) {
+    const time = new Date(value || "").getTime();
+    if (!Number.isFinite(time)) return 0;
+    return Math.max(0, Math.round((Date.now() - time) / 1000));
+  }
+
+  function appendWebhookDiagnosticEvent(list, event, limit = 50) {
+    const rows = Array.isArray(list) ? list : [];
+    rows.push(event);
+    return rows.slice(-limit);
+  }
+
+  function deliveryReasonsForAcceptedMessage(message = {}, store = readStore(), health = webhookHealth(store)) {
+    const status = cleanText(message.status).toLowerCase();
+    if (message.direction !== "outbound" || !["queued", "accepted"].includes(status)) return null;
+
+    const diagnostics = normalizeWebhookDiagnostics(store.webhookDiagnostics);
+    const whatsappMessageId = cleanText(message.whatsappMessageId);
+    const acceptedAt = status === "accepted"
+      ? messageStatusAt(message, "accepted")
+      : message.timestamp || message.createdAt || "";
+    const recentStatuses = diagnostics.recentStatusEvents || [];
+    const unmatchedStatuses = diagnostics.unmatchedStatusEvents || [];
+    const matchedThisMessage = recentStatuses.some((event) =>
+      event.matched &&
+      whatsappMessageId &&
+      event.id === whatsappMessageId
+    );
+    const unmatchedAfterAccepted = unmatchedStatuses.some((event) =>
+      hasIsoTimeAtOrAfter(event.receivedAt || event.at, acceptedAt)
+    );
+    const statusAfterAccepted = recentStatuses.some((event) =>
+      hasIsoTimeAtOrAfter(event.receivedAt || event.at, acceptedAt)
+    );
+    const reasons = [];
+
+    if (!whatsappMessageId) {
+      reasons.push({
+        code: "missing_message_id",
+        severity: "error",
+        text: "Meta accepted the API request but no WhatsApp message ID was saved, so delivery status webhooks cannot be matched.",
+      });
+    }
+
+    for (const issue of (health.issues || []).filter((item) => item.severity === "error").slice(0, 3)) {
+      reasons.push({
+        code: "webhook_blocked",
+        severity: "error",
+        text: issue.text,
+      });
+    }
+
+    if (!health.lastEventAt) {
+      reasons.push({
+        code: "no_webhook_events",
+        severity: "warning",
+        text: "Meta accepted the message, but no webhook events have reached this app yet. Delivery cannot move to sent until Meta calls the saved webhook URL.",
+      });
+    } else if (!diagnostics.lastStatusAt) {
+      reasons.push({
+        code: "no_status_webhooks",
+        severity: "warning",
+        text: "Webhook events are reaching the app, but no delivery status events have arrived. Check that the Meta webhook subscription includes WhatsApp message status updates.",
+      });
+    } else if (!matchedThisMessage && unmatchedAfterAccepted) {
+      reasons.push({
+        code: "status_not_matched",
+        severity: "warning",
+        text: "Delivery status webhooks are arriving, but recent status IDs did not match this local message ID. Confirm the webhook is connected to the same WhatsApp Business Account and phone number.",
+      });
+    } else if (!matchedThisMessage && statusAfterAccepted) {
+      reasons.push({
+        code: "waiting_for_this_message_status",
+        severity: "info",
+        text: "Other delivery status webhooks have arrived since this send, but none for this message ID yet.",
+      });
+    }
+
+    if (!reasons.some((reason) => reason.severity === "error")) {
+      for (const issue of (health.issues || []).filter((item) => item.severity === "warning").slice(0, 2)) {
+        reasons.push({
+          code: "webhook_needs_check",
+          severity: "warning",
+          text: issue.text,
+        });
+      }
+    }
+
+    if (!reasons.length) {
+      reasons.push({
+        code: "awaiting_meta_status",
+        severity: "info",
+        text: "Meta accepted the request and returned a message ID. The app is waiting for a sent, delivered, read, or failed status webhook for that ID.",
+      });
+    }
+
+    return {
+      state: "awaiting_delivery_status",
+      label: status === "queued" ? "Queued locally" : "API accepted, waiting for delivery status",
+      status,
+      whatsappMessageId,
+      acceptedAt,
+      ageSeconds: secondsSinceIso(acceptedAt),
+      reason: reasons[0]?.text || "",
+      reasons,
+      webhook: {
+        status: health.status,
+        lastEventAt: health.lastEventAt || "",
+        lastStatusAt: diagnostics.lastStatusAt || "",
+        lastMatchedStatusAt: diagnostics.lastMatchedStatusAt || "",
+        lastUnmatchedStatusAt: diagnostics.lastUnmatchedStatusAt || "",
+      },
+    };
+  }
+
+  function publicMessageWithDelivery(message = {}, store = readStore()) {
+    const row = publicMessage(message);
+    const deliveryDiagnostics = deliveryReasonsForAcceptedMessage(message, store);
+    if (deliveryDiagnostics) row.deliveryDiagnostics = deliveryDiagnostics;
+    return row;
+  }
+
+  function publicCampaignWithDelivery(campaign = {}, store = readStore()) {
+    const row = publicCampaign(campaign);
+    row.recipients = row.recipients.map((recipient) => {
+      if (recipient.status !== "accepted") return recipient;
+      const message = (store.messages || []).find((item) =>
+        (recipient.messageId && item.whatsappMessageId === recipient.messageId) ||
+        (
+          cleanText(item.raw?.campaignId) === row.id &&
+          cleanText(item.raw?.campaignRecipientId) === recipient.id
+        )
+      );
+      const diagnostics = message
+        ? deliveryReasonsForAcceptedMessage(message, store)
+        : {
+            state: "missing_local_message",
+            label: "API accepted, local message missing",
+            status: recipient.status,
+            whatsappMessageId: cleanText(recipient.messageId),
+            acceptedAt: recipient.acceptedAt || "",
+            ageSeconds: secondsSinceIso(recipient.acceptedAt),
+            reason: "This campaign recipient is marked API accepted, but the matching local outbound message record was not found. A delivery status webhook cannot update it until the local message ID is available.",
+            reasons: [
+              {
+                code: "missing_local_message",
+                severity: "error",
+                text: "This campaign recipient is marked API accepted, but the matching local outbound message record was not found. A delivery status webhook cannot update it until the local message ID is available.",
+              },
+            ],
+            webhook: {
+              status: webhookHealth(store).status,
+              lastEventAt: store.settings?.webhook?.lastEventAt || "",
+            },
+          };
+      return diagnostics ? { ...recipient, deliveryDiagnostics: diagnostics } : recipient;
+    });
+    return row;
   }
 
   async function checkWebhookReachability() {
@@ -2333,6 +3744,7 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     const media = rawMessage[type] || {};
     return `message-fallback:${stableHash(JSON.stringify({
       from: cleanText(rawMessage.from),
+      fromUserId: cleanText(rawMessage.from_user_id),
       timestamp: cleanText(rawMessage.timestamp),
       type,
       text: cleanMessageText(rawMessage.text?.body),
@@ -2343,30 +3755,41 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
   }
 
   function findContactIndex(store, input = {}) {
-    const phone = normalizePhone(input.phone || input.from || input.waId || input.whatsappId);
+    const { phone, userId, parentUserId } = normalizeRecipientIdentity(input);
     const whatsappId = normalizePhone(input.whatsappId || input.waId || input.from || phone);
     return store.contacts.findIndex((contact) =>
-      (whatsappId && contact.whatsappId === whatsappId) || (phone && contact.phone === phone) || (input.id && contact.id === input.id)
+      (whatsappId && contact.whatsappId === whatsappId) ||
+      (phone && contact.phone === phone) ||
+      (userId && (contact.userId === userId || contact.parentUserId === userId)) ||
+      (parentUserId && contact.parentUserId === parentUserId) ||
+      (input.id && contact.id === input.id)
     );
   }
 
   function upsertContact(store, input = {}) {
     const timestamp = nowIso();
-    const phone = normalizePhone(input.phone || input.from || input.waId || input.whatsappId);
+    const identity = normalizeRecipientIdentity(input);
+    const phone = identity.phone;
     const whatsappId = normalizePhone(input.whatsappId || input.waId || input.from || phone);
-    if (!phone && !whatsappId && !cleanText(input.name)) throw new Error("Contact needs a name or valid phone number.");
+    const userId = identity.userId;
+    const parentUserId = identity.parentUserId;
+    if (!phone && !whatsappId && !userId && !cleanText(input.name)) throw new Error("Contact needs a name, valid phone number, or WhatsApp user ID.");
 
-    const index = findContactIndex(store, { ...input, phone, whatsappId });
+    const index = findContactIndex(store, { ...input, phone, whatsappId, userId, parentUserId });
     const existing = index >= 0 ? store.contacts[index] : null;
     const incomingTags = uniqueStrings([...(existing?.tags || []), ...(Array.isArray(input.tags) ? input.tags : String(input.tags || "").split(","))].map(normalizeTag));
     const source = cleanText(input.source || existing?.source || "manual");
     const optInStatus = resolveOptInStatus(input.optInStatus, existing?.optInStatus);
+    const name = cleanText(input.name || input.profileName || input.username || existing?.name || userId || "");
     const contact = {
       ...(existing || {}),
-      id: existing?.id || cleanText(input.id) || `wa_contact_${stableHash(whatsappId || phone || cleanText(input.name))}`,
-      name: cleanText(input.name || input.profileName || existing?.name || ""),
+      id: existing?.id || cleanText(input.id) || `wa_contact_${stableHash(whatsappId || phone || userId || name)}`,
+      name,
       phone: phone || existing?.phone || "",
       whatsappId: whatsappId || existing?.whatsappId || phone || "",
+      userId: userId || existing?.userId || "",
+      parentUserId: parentUserId || existing?.parentUserId || "",
+      username: cleanText(input.username || existing?.username || ""),
       tags: incomingTags,
       source,
       optInStatus,
@@ -2387,14 +3810,22 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
 
   function upsertConversation(store, contact, patch = {}) {
     const timestamp = nowIso();
-    let conversation = store.conversations.find((item) => item.contactId === contact.id);
+    const userId = normalizeWhatsAppUserId(contact.userId || patch.userId);
+    const parentUserId = normalizeWhatsAppUserId(contact.parentUserId || patch.parentUserId);
+    let conversation = store.conversations.find((item) =>
+      item.contactId === contact.id ||
+      (userId && (item.userId === userId || item.parentUserId === userId)) ||
+      (parentUserId && item.parentUserId === parentUserId)
+    );
     if (!conversation) {
       conversation = {
         id: `wa_conv_${stableHash(contact.id)}`,
         contactId: contact.id,
         phone: contact.phone,
         whatsappId: contact.whatsappId,
-        title: contact.name || contact.phone || contact.whatsappId || "WhatsApp contact",
+        userId: contact.userId || "",
+        parentUserId: contact.parentUserId || "",
+        title: contact.name || contact.phone || contact.whatsappId || contact.userId || "WhatsApp contact",
         status: "open",
         unreadCount: 0,
         assignedAgent: contact.assignedAgent || "",
@@ -2405,6 +3836,8 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
         lastInboundAt: null,
         lastOutboundAt: null,
         lastMessagePreview: "",
+        lastMessageDirection: "",
+        lastMessageStatus: "",
         createdAt: timestamp,
         updatedAt: timestamp,
       };
@@ -2414,6 +3847,8 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     Object.assign(conversation, {
       phone: contact.phone || conversation.phone,
       whatsappId: contact.whatsappId || conversation.whatsappId,
+      userId: contact.userId || conversation.userId || patch.userId || "",
+      parentUserId: contact.parentUserId || conversation.parentUserId || patch.parentUserId || "",
       title: contact.name || conversation.title,
       assignedAgent: patch.assignedAgent !== undefined ? cleanText(patch.assignedAgent) : conversation.assignedAgent,
       tags: patch.tags ? uniqueStrings(patch.tags.map(normalizeTag)) : uniqueStrings([...(conversation.tags || []), ...(contact.tags || [])]),
@@ -2427,6 +3862,8 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     if (patch.lastInboundAt) conversation.lastInboundAt = patch.lastInboundAt;
     if (patch.lastOutboundAt) conversation.lastOutboundAt = patch.lastOutboundAt;
     if (patch.lastMessagePreview !== undefined) conversation.lastMessagePreview = cleanText(patch.lastMessagePreview).slice(0, 180);
+    if (patch.lastMessageDirection !== undefined) conversation.lastMessageDirection = cleanText(patch.lastMessageDirection);
+    if (patch.lastMessageStatus !== undefined) conversation.lastMessageStatus = cleanText(patch.lastMessageStatus);
     if (patch.incrementUnread) conversation.unreadCount = Number(conversation.unreadCount || 0) + 1;
     if (patch.clearUnread) conversation.unreadCount = 0;
 
@@ -2435,10 +3872,14 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
 
   function findConversationForContact(store, contact = {}) {
     const phone = normalizePhone(contact.phone || contact.whatsappId);
+    const userId = normalizeWhatsAppUserId(contact.userId);
+    const parentUserId = normalizeWhatsAppUserId(contact.parentUserId);
     return store.conversations
       .filter((conversation) =>
         conversation.contactId === contact.id ||
-        (phone && (conversation.phone === phone || conversation.whatsappId === phone))
+        (phone && (conversation.phone === phone || conversation.whatsappId === phone)) ||
+        (userId && (conversation.userId === userId || conversation.parentUserId === userId)) ||
+        (parentUserId && conversation.parentUserId === parentUserId)
       )
       .sort((a, b) => new Date(b.lastMessageAt || b.updatedAt || 0) - new Date(a.lastMessageAt || a.updatedAt || 0))[0] || null;
   }
@@ -2451,6 +3892,26 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
       conversationStatus: conversation?.status || "",
       lastInboundAt: conversation?.lastInboundAt || "",
       lastOutboundAt: conversation?.lastOutboundAt || "",
+      customerServiceWindow: customerServiceWindowInfo(conversation?.lastInboundAt || contact.lastInboundAt),
+    };
+  }
+
+  function contactHasOpenCustomerServiceWindow(store, contact = {}, nowMs = Date.now()) {
+    const conversation = findConversationForContact(store, contact);
+    return isInsideCustomerServiceWindow(conversation?.lastInboundAt || contact.lastInboundAt, nowMs);
+  }
+
+  function outboundRecipientIdentity(input = {}, contact = {}, conversation = {}) {
+    const direct = normalizeRecipientIdentity(input);
+    const stored = normalizeRecipientIdentity({
+      phone: contact.phone || contact.whatsappId || conversation.phone || conversation.whatsappId,
+      userId: contact.userId || conversation.userId,
+      parentUserId: contact.parentUserId || conversation.parentUserId,
+    });
+    return {
+      phone: direct.phone || stored.phone,
+      userId: direct.userId || stored.userId || stored.parentUserId,
+      parentUserId: direct.parentUserId || stored.parentUserId,
     };
   }
 
@@ -2533,18 +3994,36 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
       if (existing) return { message: existing, created: false };
     }
 
+    const direction = input.direction || "inbound";
+    const webhookEventKey = direction === "inbound" && input.raw && typeof input.raw === "object"
+      ? cleanText(input.webhookEventKey || webhookMessageEventKey(input.raw))
+      : "";
+    if (webhookEventKey) {
+      const existing = store.messages.find((message) => {
+        if (cleanText(message.webhookEventKey) === webhookEventKey) return true;
+        if (!message.whatsappMessageId && message.raw && typeof message.raw === "object") {
+          return webhookMessageEventKey(message.raw) === webhookEventKey;
+        }
+        return false;
+      });
+      if (existing) return { message: existing, created: false };
+    }
+
     const timestamp = input.timestamp || nowIso();
-    const status = VALID_MESSAGE_STATUSES.has(input.status) ? input.status : input.direction === "inbound" ? "received" : "queued";
+    const status = VALID_MESSAGE_STATUSES.has(input.status) ? input.status : direction === "inbound" ? "received" : "queued";
     const message = {
       id: input.id || makeId("wa_msg"),
       whatsappMessageId,
       conversationId: input.conversationId,
       contactId: input.contactId,
-      direction: input.direction || "inbound",
+      direction,
       type: input.type || "text",
       body: cleanMessageText(input.body),
       media: input.media || null,
       interactive: input.interactive || null,
+      userId: normalizeWhatsAppUserId(input.userId),
+      parentUserId: normalizeWhatsAppUserId(input.parentUserId),
+      webhookEventKey,
       status,
       statusHistory: [{ status, at: timestamp }],
       error: cleanText(input.error),
@@ -2565,6 +4044,36 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     return cleanText(statusEvent.errors.map((err) => err.message || err.title || err.code).filter(Boolean).join("; "));
   }
 
+  function recordWebhookStatusDiagnostic(store, statusEvent = {}, statusResult = null) {
+    const receivedAt = nowIso();
+    const diagnostics = normalizeWebhookDiagnostics(store.webhookDiagnostics);
+    const event = normalizeWebhookStatusEventDiagnostic({
+      id: statusEvent.id,
+      status: statusEvent.status,
+      at: statusEventTimestamp(statusEvent),
+      receivedAt,
+      matched: Boolean(statusResult?.message),
+      messageId: statusResult?.message?.id || "",
+      error: statusEventError(statusEvent),
+    });
+
+    diagnostics.lastStatusAt = event.at || receivedAt;
+    diagnostics.lastStatusMessageId = event.id;
+    diagnostics.recentStatusEvents = appendWebhookDiagnosticEvent(diagnostics.recentStatusEvents, event);
+
+    if (event.matched) {
+      diagnostics.lastMatchedStatusAt = event.at || receivedAt;
+      diagnostics.lastMatchedStatusMessageId = event.id;
+    } else {
+      diagnostics.lastUnmatchedStatusAt = event.at || receivedAt;
+      diagnostics.lastUnmatchedStatusMessageId = event.id;
+      diagnostics.unmatchedStatusEvents = appendWebhookDiagnosticEvent(diagnostics.unmatchedStatusEvents, event);
+    }
+
+    store.webhookDiagnostics = diagnostics;
+    return event;
+  }
+
   function reconcileCampaignRecipientStatus(store, message, status, statusAt, error = "") {
     const campaignId = cleanText(message?.raw?.campaignId);
     const recipientId = cleanText(message?.raw?.campaignRecipientId);
@@ -2579,7 +4088,7 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
       recipient.failedAt = statusAt;
       recipient.error = error || "WhatsApp reported this message as failed.";
       finishCampaignIfDone(campaign);
-      return publicCampaign(campaign);
+      return publicCampaignWithDelivery(campaign, store);
     }
 
     if (recipient.status === "failed") return null;
@@ -2590,7 +4099,7 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
 
     if (!changed) return null;
     finishCampaignIfDone(campaign);
-    return publicCampaign(campaign);
+    return publicCampaignWithDelivery(campaign, store);
   }
 
   function updateMessageStatus(store, statusEvent = {}) {
@@ -2613,6 +4122,16 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     error = statusEventError(statusEvent);
     if (error) {
       message.error = error;
+    }
+    if (message.direction === "outbound") {
+      const conversation = store.conversations.find((item) => item.id === message.conversationId);
+      const latestMessage = latestConversationMessage(store, message.conversationId);
+      if (conversation && (!latestMessage || latestMessage.id === message.id)) {
+        conversation.lastMessagePreview = conversationPreviewFromMessage(message);
+        conversation.lastMessageDirection = "outbound";
+        conversation.lastMessageStatus = message.status;
+        conversation.updatedAt = nowIso();
+      }
     }
     const campaign = VALID_MESSAGE_STATUSES.has(status)
       ? reconcileCampaignRecipientStatus(store, message, status, statusAt, error || message.error)
@@ -2670,6 +4189,61 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     return replies;
   }
 
+  function templateStatusFromWebhookEvent(value = {}) {
+    const event = cleanText(value.event || value.status || value.decision).toUpperCase();
+    if (event === "APPROVED" || event === "REINSTATED") return "approved";
+    if (event === "REJECTED") return "rejected";
+    if (event === "PENDING") return "pending";
+    if (event === "PAUSED") return "paused";
+    if (event === "DISABLED") return "disabled";
+    if (event === "DELETED") return "deleted";
+    if (event === "PENDING_DELETION") return "pending_deletion";
+    if (event === "IN_APPEAL") return "in_appeal";
+    if (event === "FLAGGED") return "flagged";
+    return event.toLowerCase() || "pending";
+  }
+
+  function templateStatusWebhookEventKey(entry = {}, value = {}) {
+    return [
+      "template_status",
+      cleanText(entry.id),
+      cleanText(value.message_template_id),
+      cleanText(value.message_template_name),
+      normalizeTemplateLanguage(value.message_template_language || ""),
+      cleanText(value.event || value.status || value.decision),
+      cleanText(value.reason || value.rejection_reason),
+    ].join(":");
+  }
+
+  function updateTemplateStatusFromWebhook(store = {}, value = {}) {
+    const timestamp = nowIso();
+    const metaTemplateId = cleanText(value.message_template_id || value.template_id || value.id);
+    const name = cleanText(value.message_template_name || value.name);
+    const language = normalizeTemplateLanguage(value.message_template_language || value.language || "en_US");
+    const status = templateStatusFromWebhookEvent(value);
+    if (!metaTemplateId && !name) return null;
+
+    const existing = (store.messageTemplates || []).find((template) =>
+      (metaTemplateId && cleanText(template.metaTemplateId || template.id) === metaTemplateId) ||
+      (name && cleanText(template.name).toLowerCase() === name.toLowerCase() && templateLanguageKey(template.language || "en_US") === templateLanguageKey(language))
+    ) || null;
+
+    return upsertMetaTemplateRecord(store, {
+      id: metaTemplateId || existing?.metaTemplateId || existing?.id,
+      name: name || existing?.name,
+      language: language || existing?.language,
+      category: value.message_template_category || value.category || existing?.category || "marketing",
+      status,
+      body: existing?.body || "",
+      variables: existing?.variables || [],
+      components: existing?.body ? [{ type: "BODY", text: existing.body }] : [],
+    }, timestamp, {
+      metaStatusUpdatedAt: timestamp,
+      metaStatusEvent: cleanText(value.event || value.status || value.decision),
+      rejectionReason: cleanText(value.reason || value.rejection_reason),
+    });
+  }
+
   async function handleWebhookPayload(payload = {}) {
     return enqueueWebhookProcessing(() => processWebhookPayload(payload));
   }
@@ -2679,17 +4253,49 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     const result = {
       success: true,
       processedMessages: 0,
+      statusEvents: 0,
       statusUpdates: 0,
+      unmatchedStatusUpdates: 0,
+      templateStatusEvents: 0,
+      templateUpdates: 0,
       duplicates: 0,
       automationReplies: 0,
       messages: [],
       campaigns: [],
+      templates: [],
     };
 
     for (const entry of payload.entry || []) {
       for (const change of entry.changes || []) {
         const value = change.value || {};
-        const contactsByWaId = new Map((value.contacts || []).map((contact) => [normalizePhone(contact.wa_id), contact]));
+        if (cleanText(change.field) === "message_template_status_update") {
+          const eventKey = templateStatusWebhookEventKey(entry, value);
+          if (!markProcessed(store, eventKey)) {
+            result.duplicates += 1;
+            continue;
+          }
+          result.templateStatusEvents += 1;
+          const template = updateTemplateStatusFromWebhook(store, value);
+          if (template) {
+            result.templateUpdates += 1;
+            result.templates.push(template);
+          }
+          continue;
+        }
+
+        const contactsByWaId = new Map(
+          (value.contacts || [])
+            .map((contact) => [normalizePhone(contact.wa_id), contact])
+            .filter(([key]) => key)
+        );
+        const contactsByUserId = new Map(
+          (value.contacts || [])
+            .flatMap((contact) => [
+              [normalizeWhatsAppUserId(contact.user_id), contact],
+              [normalizeWhatsAppUserId(contact.parent_user_id), contact],
+            ])
+            .filter(([key]) => key)
+        );
 
         for (const rawMessage of value.messages || []) {
           const eventKey = webhookMessageEventKey(rawMessage);
@@ -2698,7 +4304,10 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
             continue;
           }
 
-          const profile = contactsByWaId.get(normalizePhone(rawMessage.from)) || {};
+          const profile =
+            contactsByWaId.get(normalizePhone(rawMessage.from)) ||
+            contactsByUserId.get(normalizeWhatsAppUserId(rawMessage.from_user_id || rawMessage.from_parent_user_id || rawMessage.from)) ||
+            {};
           const parsed = parseWebhookMessage(rawMessage, profile);
           if (parsed.media) {
             const localId = parsed.media.localId || localMediaId(parsed.media.id || `${parsed.whatsappMessageId}:${parsed.type}`);
@@ -2714,6 +4323,9 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
             name: parsed.profileName,
             phone: parsed.from,
             whatsappId: parsed.from,
+            userId: parsed.fromUserId,
+            parentUserId: parsed.fromParentUserId,
+            username: profile?.profile?.username,
             source: "whatsapp_webhook",
           });
           const conversation = upsertConversation(store, contact, {
@@ -2729,6 +4341,9 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
             body: parsed.body,
             media: parsed.media,
             interactive: parsed.interactive,
+            userId: parsed.fromUserId,
+            parentUserId: parsed.fromParentUserId,
+            webhookEventKey: eventKey,
             status: "received",
             timestamp: parsed.timestamp,
             raw: rawMessage,
@@ -2743,7 +4358,9 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
             incrementUnread: true,
             lastMessageAt: parsed.timestamp,
             lastInboundAt: parsed.timestamp,
-            lastMessagePreview: parsed.body,
+            lastMessagePreview: conversationPreviewFromMessage(messageResult.message),
+            lastMessageDirection: "inbound",
+            lastMessageStatus: "received",
           });
           contact.lastMessageAt = parsed.timestamp;
           contact.updatedAt = nowIso();
@@ -2771,9 +4388,13 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
             continue;
           }
           const statusResult = updateMessageStatus(store, statusEvent);
+          const statusDiagnostic = recordWebhookStatusDiagnostic(store, statusEvent, statusResult);
+          result.statusEvents += 1;
           if (statusResult) {
             result.statusUpdates += 1;
             if (statusResult.campaign) result.campaigns.push(statusResult.campaign);
+          } else if (!statusDiagnostic.matched) {
+            result.unmatchedStatusUpdates += 1;
           }
         }
       }
@@ -2783,17 +4404,22 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     writeStore(refreshConfigFlags(store));
     log.info?.("WhatsApp webhook processed:", {
       processedMessages: result.processedMessages,
+      statusEvents: result.statusEvents,
       statusUpdates: result.statusUpdates,
+      unmatchedStatusUpdates: result.unmatchedStatusUpdates,
+      templateStatusEvents: result.templateStatusEvents,
+      templateUpdates: result.templateUpdates,
       duplicates: result.duplicates,
       automationReplies: result.automationReplies,
     });
     for (const campaign of result.campaigns) {
       events.emit("campaign-event", { campaign, at: store.settings.webhook.lastEventAt });
     }
-    if (result.messages.length || result.statusUpdates) {
+    if (result.messages.length || result.statusUpdates || result.unmatchedStatusUpdates || result.templateUpdates) {
       try {
         events.emit("webhook-event", {
           ...result,
+          webhookHealth: webhookHealth(store),
           receivedAt: store.settings.webhook.lastEventAt,
         });
       } catch (err) {
@@ -2844,15 +4470,26 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
       throw new Error("Phone Number ID and access token are required to send WhatsApp messages.");
     }
 
-    const to = normalizePhone(input.to || input.phone);
-    const contactIndex = findContactIndex(store, { id: input.contactId, phone: to, whatsappId: to });
+    const inputIdentity = normalizeRecipientIdentity(input);
+    const contactIndex = findContactIndex(store, { ...input, id: input.contactId, phone: inputIdentity.phone, userId: inputIdentity.userId });
+    if (contactIndex < 0 && !inputIdentity.phone && !inputIdentity.userId) throw new Error("A valid WhatsApp phone number or user ID is required.");
     const contact = contactIndex >= 0
       ? store.contacts[contactIndex]
-      : upsertContact(store, { phone: to, whatsappId: to, source: "manual", optInStatus: input.optInStatus });
+      : upsertContact(store, { phone: inputIdentity.phone, whatsappId: inputIdentity.phone, userId: inputIdentity.userId, source: "manual", optInStatus: input.optInStatus });
+    if (contactIndex >= 0) {
+      if (inputIdentity.userId && !contact.userId) contact.userId = inputIdentity.userId;
+      if (inputIdentity.parentUserId && !contact.parentUserId) contact.parentUserId = inputIdentity.parentUserId;
+    }
 
     const conversation = input.conversationId
       ? store.conversations.find((item) => item.id === input.conversationId) || upsertConversation(store, contact)
       : upsertConversation(store, contact);
+    const recipient = outboundRecipientIdentity(input, contact, conversation);
+    if (!recipient.phone && !recipient.userId) throw new Error("A valid WhatsApp phone number or user ID is required.");
+
+    if (!normalizeBoolean(input.allowOutsideWindow, false) && !contactHasOpenCustomerServiceWindow(store, contact)) {
+      throw customerServiceWindowClosedError();
+    }
 
     const caption = cleanMessageText(input.body);
     const hasMedia = Boolean(input.mediaPath || input.imagePath || input.mediaId || input.mediaUrl);
@@ -2881,7 +4518,8 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
         });
         messageType = uploadedMedia.mediaType;
         payload = buildMediaMessagePayload({
-          to: contact.phone || to,
+          to: recipient.phone,
+          recipient: recipient.userId,
           mediaType: uploadedMedia.mediaType,
           mediaId: uploadedMedia.id,
           caption,
@@ -2895,7 +4533,8 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
         };
       } else {
         payload = buildMediaMessagePayload({
-          to: contact.phone || to,
+          to: recipient.phone,
+          recipient: recipient.userId,
           mediaType: requestedMediaType,
           mediaId: input.mediaId,
           mediaUrl: input.mediaUrl,
@@ -2916,18 +4555,27 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
       }
       messageBody = caption || `[${messageType}]`;
     } else {
-      payload = buildTextMessagePayload({ to: contact.phone || to, body: input.body, previewUrl: input.previewUrl });
+      payload = buildTextMessagePayload({ to: recipient.phone, recipient: recipient.userId, body: input.body, previewUrl: input.previewUrl });
       messageBody = payload.text.body;
     }
 
     const url = `https://graph.facebook.com/${config.apiVersion}/${config.phoneNumberId}/messages`;
-    const apiResult = await requestGraph({
-      method: "POST",
-      url,
-      data: payload,
-      headers: { Authorization: `Bearer ${config.accessToken}`, "Content-Type": "application/json" },
-    });
-    const whatsappMessageId = requireGraphMessageId(apiResult, "WhatsApp message");
+    let trialReservation = null;
+    let apiResult;
+    let whatsappMessageId;
+    try {
+      trialReservation = await reserveOutboundMessage(input, "whatsapp_message");
+      apiResult = await requestGraph({
+        method: "POST",
+        url,
+        data: payload,
+        headers: { Authorization: `Bearer ${config.accessToken}`, "Content-Type": "application/json" },
+      });
+      whatsappMessageId = requireGraphMessageId(apiResult, "WhatsApp message");
+    } catch (err) {
+      await refundOutboundMessage(trialReservation, err);
+      throw err;
+    }
     const timestamp = nowIso();
     const messageResult = addMessage(store, {
       whatsappMessageId,
@@ -2937,6 +4585,8 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
       type: messageType,
       body: messageBody,
       media: messageMedia,
+      userId: recipient.userId,
+      parentUserId: recipient.parentUserId,
       status: "accepted",
       timestamp,
       raw: {
@@ -2953,13 +4603,15 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     upsertConversation(store, contact, {
       lastMessageAt: timestamp,
       lastOutboundAt: timestamp,
-      lastMessagePreview: messageBody,
+      lastMessagePreview: conversationPreviewFromMessage(messageResult.message),
+      lastMessageDirection: "outbound",
+      lastMessageStatus: "accepted",
       clearUnread: true,
     });
     contact.lastMessageAt = timestamp;
     contact.updatedAt = timestamp;
     if (!existingStore || !input.skipWrite) writeStore(refreshConfigFlags(store));
-    return { success: true, message: publicMessage(messageResult.message), apiResult };
+    return { success: true, message: publicMessageWithDelivery(messageResult.message, store), apiResult };
   }
 
   async function sendMessage(input = {}) {
@@ -2976,45 +4628,63 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
       throw new Error("Phone Number ID and access token are required to send WhatsApp templates.");
     }
 
-    const to = normalizePhone(input.to || input.phone);
-    const contactIndex = findContactIndex(store, { id: input.contactId, phone: to, whatsappId: to });
+    const inputIdentity = normalizeRecipientIdentity(input);
+    const contactIndex = findContactIndex(store, { ...input, id: input.contactId, phone: inputIdentity.phone, userId: inputIdentity.userId });
+    if (contactIndex < 0 && !inputIdentity.phone && !inputIdentity.userId) throw new Error("A valid WhatsApp phone number or user ID is required.");
     const contact = contactIndex >= 0
       ? store.contacts[contactIndex]
-      : upsertContact(store, { phone: to, whatsappId: to, source: "manual", optInStatus: input.optInStatus });
+      : upsertContact(store, { phone: inputIdentity.phone, whatsappId: inputIdentity.phone, userId: inputIdentity.userId, source: "manual", optInStatus: input.optInStatus });
+    if (contactIndex >= 0) {
+      if (inputIdentity.userId && !contact.userId) contact.userId = inputIdentity.userId;
+      if (inputIdentity.parentUserId && !contact.parentUserId) contact.parentUserId = inputIdentity.parentUserId;
+    }
+    const conversation = input.conversationId
+      ? store.conversations.find((item) => item.id === input.conversationId) || upsertConversation(store, contact)
+      : upsertConversation(store, contact);
+    const recipient = outboundRecipientIdentity(input, contact, conversation);
+    if (!recipient.phone && !recipient.userId) throw new Error("A valid WhatsApp phone number or user ID is required.");
 
+    const template = validateTemplateForSend(store, input.templateName, input.language || "en_US");
     const variables = normalizeTemplateVariablesForSend({
       store,
+      template,
       templateName: input.templateName,
-      language: input.language,
+      language: template.language || input.language,
       variables: input.variables,
       components: input.components,
     });
+    const headerImage = await prepareTemplateHeaderImageForSend(input, template, config);
 
     const payload = buildTemplateMessagePayload({
-      to: contact.phone || to,
-      templateName: input.templateName,
-      language: input.language,
+      to: recipient.phone,
+      recipient: recipient.userId,
+      templateName: template.name || input.templateName,
+      language: template.language || input.language,
       variables,
       components: input.components,
+      parameterFormat: template.parameterFormat,
+      variableNames: template.variables,
+      headerMedia: headerImage?.payloadMedia,
     });
     const url = `https://graph.facebook.com/${config.apiVersion}/${config.phoneNumberId}/messages`;
     let apiResult;
+    let trialReservation = null;
+    let whatsappMessageId = "";
     try {
+      trialReservation = await reserveOutboundMessage(input, "whatsapp_template");
       apiResult = await requestGraph({
         method: "POST",
         url,
         data: payload,
         headers: { Authorization: `Bearer ${config.accessToken}`, "Content-Type": "application/json" },
       });
+      whatsappMessageId = requireGraphMessageId(apiResult, "WhatsApp template");
     } catch (err) {
-      throw templateParameterMismatchError(err, payload);
+      await refundOutboundMessage(trialReservation, err);
+      throw normalizeTemplateSendError(err, payload);
     }
 
-    const conversation = input.conversationId
-      ? store.conversations.find((item) => item.id === input.conversationId) || upsertConversation(store, contact)
-      : upsertConversation(store, contact);
     const timestamp = nowIso();
-    const whatsappMessageId = requireGraphMessageId(apiResult, "WhatsApp template");
     const messageResult = addMessage(store, {
       whatsappMessageId,
       conversationId: conversation.id,
@@ -3022,6 +4692,9 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
       direction: "outbound",
       type: "template",
       body: `${payload.template.name} (${payload.template.language.code})`,
+      media: headerImage?.messageMedia || null,
+      userId: recipient.userId,
+      parentUserId: recipient.parentUserId,
       status: "accepted",
       timestamp,
       raw: {
@@ -3034,13 +4707,15 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     upsertConversation(store, contact, {
       lastMessageAt: timestamp,
       lastOutboundAt: timestamp,
-      lastMessagePreview: messageResult.message.body,
+      lastMessagePreview: conversationPreviewFromMessage(messageResult.message),
+      lastMessageDirection: "outbound",
+      lastMessageStatus: "accepted",
       clearUnread: true,
     });
     contact.lastMessageAt = timestamp;
     contact.updatedAt = timestamp;
     writeStore(refreshConfigFlags(store));
-    return { success: true, message: publicMessage(messageResult.message), apiResult };
+    return { success: true, message: publicMessageWithDelivery(messageResult.message, store), apiResult };
   }
 
   async function testConnection() {
@@ -3099,7 +4774,7 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     const rows = store.conversations
       .map((conversation) => {
         const contact = store.contacts.find((item) => item.id === conversation.contactId) || {};
-        return publicConversation(conversation, contact);
+        return publicConversation(conversation, contact, latestConversationMessage(store, conversation.id));
       })
       .filter((conversation) => {
         if (filters.status && filters.status !== "all" && conversation.status !== filters.status) return false;
@@ -3129,7 +4804,7 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     return store.messages
       .filter((message) => message.conversationId === conversationId)
       .sort((a, b) => new Date(a.timestamp || a.createdAt || 0) - new Date(b.timestamp || b.createdAt || 0))
-      .map(publicMessage);
+      .map((message) => publicMessageWithDelivery(message, store));
   }
 
   function listContacts(filters = {}) {
@@ -3295,6 +4970,8 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
         whatsappMessageIds.add(whatsappMessageId);
         exactKeys.add(`message:${whatsappMessageId}`);
       }
+      const webhookEventKey = cleanText(message.webhookEventKey);
+      if (webhookEventKey) exactKeys.add(webhookEventKey);
       if (message.raw && typeof message.raw === "object") {
         exactKeys.add(webhookMessageEventKey(message.raw));
       }
@@ -3516,7 +5193,7 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
       maxBytes: MAX_PROFILE_IMAGE_BYTES,
       label: "Profile picture",
     });
-    const appPath = cleanText(config.metaAppId) || "app";
+    const appPath = requireMetaAppIdForUpload(config, "profile picture");
     const createParams = new URLSearchParams({
       file_length: String(fileInfo.size),
       file_type: fileInfo.mimeType,
@@ -3600,6 +5277,63 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     return readStore().messageTemplates;
   }
 
+  async function resolveTemplateSyncWabaId(config = {}) {
+    const configuredWabaId = cleanText(config.wabaId);
+    if (configuredWabaId) return configuredWabaId;
+
+    const phoneNumberId = cleanText(config.phoneNumberId);
+    if (!phoneNumberId) return "";
+
+    const response = await graphJsonRequest({
+      method: "GET",
+      url: buildGraphFieldsUrl(config.apiVersion, phoneNumberId, "whatsapp_business_account"),
+      headers: { Authorization: `Bearer ${config.accessToken}` },
+    });
+    const account = response.body?.whatsapp_business_account;
+    return cleanText(account?.id || account);
+  }
+
+  async function syncTemplatesFromMeta() {
+    if (templatesFeatureDisabled(activeFeatureFlags)) throw featureDisabledError("WhatsApp templates");
+    const store = readStore();
+    const config = resolveCloudConfig(store);
+    if (store.settings.mode !== "cloud_api") throw new Error("Official WhatsApp Cloud API mode is not connected.");
+    if (!config.accessToken) throw new Error("Access token is required to sync WhatsApp templates.");
+
+    const wabaId = await resolveTemplateSyncWabaId(config);
+    if (!wabaId) {
+      throw new Error("WABA ID is required to sync WhatsApp templates. Enter the WhatsApp Business Account ID in settings.");
+    }
+
+    const timestamp = nowIso();
+    const fields = "id,name,language,category,status,components,parameter_format";
+    const params = new URLSearchParams({ fields, limit: "100" });
+    let nextUrl = `https://graph.facebook.com/${config.apiVersion}/${encodeURIComponent(wabaId)}/message_templates?${params}`;
+    const rows = [];
+
+    for (let page = 0; nextUrl && page < 10; page += 1) {
+      const response = await graphJsonRequest({
+        method: "GET",
+        url: nextUrl,
+        headers: { Authorization: `Bearer ${config.accessToken}` },
+      });
+      const body = response.body || {};
+      if (Array.isArray(body.data)) rows.push(...body.data);
+      nextUrl = cleanText(body.paging?.next);
+    }
+
+    const nextStore = readStore();
+    nextStore.settings.cloud.wabaId = wabaId;
+    nextStore.messageTemplates = mergeSyncedMetaTemplates(nextStore.messageTemplates, rows, timestamp);
+    writeStore(refreshConfigFlags(nextStore));
+    return {
+      success: true,
+      templates: nextStore.messageTemplates,
+      synced: rows.length,
+      settings: sanitizedSettings(nextStore),
+    };
+  }
+
   function saveTemplate(input = {}) {
     if (templatesFeatureDisabled(activeFeatureFlags)) throw featureDisabledError("WhatsApp templates");
     const store = readStore();
@@ -3607,24 +5341,101 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     const id = cleanText(input.id) || `wa_template_${stableHash(`${input.name}:${input.language}:${timestamp}`)}`;
     const existingIndex = store.messageTemplates.findIndex((template) => template.id === id);
     const status = cleanText(input.status || "draft");
+    const language = normalizeTemplateLanguage(input.language || "en_US");
+    if (!isValidMetaTemplateLanguageCode(language)) {
+      throw new Error(`Template language "${cleanText(input.language)}" is not a valid Meta language code. Use a code like en_US.`);
+    }
+    const body = cleanText(input.body);
+    assertMetaTemplateBodyLength(body);
     const template = {
       ...(existingIndex >= 0 ? store.messageTemplates[existingIndex] : {}),
       id,
       name: cleanText(input.name),
-      language: cleanText(input.language || "en_US"),
-      category: cleanText(input.category || "marketing"),
+      language,
+      category: normalizeMetaTemplateCategory(input.category || "marketing"),
       status,
-      body: cleanText(input.body),
+      header: saveTemplateHeaderImage(input, existingIndex >= 0 ? store.messageTemplates[existingIndex] : null, id, timestamp),
+      parameterFormat: normalizeTemplateParameterFormat(input.parameterFormat || input.parameter_format, inferTemplateParameterFormat(input.body)),
+      body,
       variables: normalizeTemplateVariableLabels(input.body, input.variables),
       localDraft: input.localDraft === undefined ? status.toLowerCase() !== "approved" : input.localDraft !== false,
       createdAt: existingIndex >= 0 ? store.messageTemplates[existingIndex].createdAt : timestamp,
       updatedAt: timestamp,
     };
     if (!template.name) throw new Error("Template name is required.");
+    if (status.toLowerCase() === "approved" && !isValidMetaTemplateName(template.name)) {
+      throw new Error(invalidMetaTemplateNameMessage(template.name));
+    }
     if (existingIndex >= 0) store.messageTemplates[existingIndex] = template;
     else store.messageTemplates.push(template);
     writeStore(refreshConfigFlags(store));
     return template;
+  }
+
+  async function submitTemplateToMeta(input = {}) {
+    if (templatesFeatureDisabled(activeFeatureFlags)) throw featureDisabledError("WhatsApp templates");
+    const store = readStore();
+    const config = resolveCloudConfig(store);
+    if (store.settings.mode !== "cloud_api") throw new Error("Official WhatsApp Cloud API mode is not connected.");
+    if (!config.accessToken) throw new Error("Access token is required to submit WhatsApp templates to Meta.");
+
+    const submissionInput = await prepareTemplateSubmissionInput(input, config);
+    const { payload, normalized } = buildMetaTemplateCreationPayload(submissionInput);
+    const wabaId = await resolveTemplateSyncWabaId(config);
+    if (!wabaId) {
+      throw new Error("WABA ID is required to submit WhatsApp templates. Enter the WhatsApp Business Account ID in settings.");
+    }
+
+    const response = await graphJsonRequest({
+      method: "POST",
+      url: `https://graph.facebook.com/${config.apiVersion}/${encodeURIComponent(wabaId)}/message_templates`,
+      headers: {
+        Authorization: `Bearer ${config.accessToken}`,
+        "Content-Type": "application/json",
+      },
+      data: payload,
+    });
+
+    const timestamp = nowIso();
+    const apiTemplate = response.body || {};
+    const nextStore = readStore();
+    nextStore.settings.cloud.wabaId = wabaId;
+    const metaTemplateId = cleanText(apiTemplate.id || apiTemplate.message_template_id);
+    const existingTemplate = nextStore.messageTemplates.find((template) =>
+      (metaTemplateId && cleanText(template.metaTemplateId || template.id) === metaTemplateId) ||
+      templateTranslationKey(template) === templateTranslationKey(normalized)
+    ) || null;
+    const templateId = cleanText(input.id) || cleanText(existingTemplate?.id) || metaTemplateId || `wa_template_${stableHash(`${normalized.name}:${normalized.language}`)}`;
+    const storedHeader = saveTemplateHeaderImage(submissionInput, existingTemplate, templateId, timestamp);
+    const template = upsertMetaTemplateRecord(nextStore, {
+      id: metaTemplateId,
+      name: normalized.name,
+      language: normalized.language,
+      category: cleanText(apiTemplate.category || payload.category),
+      status: cleanText(apiTemplate.status || "PENDING"),
+      header: storedHeader || normalized.header,
+      parameterFormat: normalized.parameterFormat,
+      body: normalized.body,
+      variables: normalized.variables,
+      components: payload.components,
+    }, timestamp, {
+      submittedToMetaAt: timestamp,
+      metaSubmissionResponse: apiTemplate,
+    });
+    writeStore(refreshConfigFlags(nextStore));
+
+    return {
+      success: true,
+      template,
+      templates: nextStore.messageTemplates,
+      submitted: true,
+      meta: {
+        id: template.metaTemplateId || cleanText(apiTemplate.id),
+        status: template.status,
+        category: template.category,
+      },
+      settings: sanitizedSettings(nextStore),
+    };
   }
 
   function listAutomationRules() {
@@ -3989,7 +5800,8 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
   function listCampaigns(filters = {}) {
     const store = readStore();
     const status = cleanText(filters.status || "all").toLowerCase();
-    return uniqueCampaignRecords(store.campaigns.map(publicCampaign))
+    return uniqueCampaignRecords(store.campaigns)
+      .map((campaign) => publicCampaignWithDelivery(campaign, store))
       .filter((campaign) => status === "all" || !status || campaign.status === status)
       .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
   }
@@ -3998,7 +5810,41 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     const store = readStore();
     const campaign = store.campaigns.find((item) => item.id === campaignId);
     if (!campaign) throw new Error("Campaign not found.");
-    return publicCampaign(campaign);
+    return publicCampaignWithDelivery(campaign, store);
+  }
+
+  function getDeliveryDiagnostics(filters = {}) {
+    const store = readStore();
+    const limit = Math.round(clampNumber(filters.limit, 1, 500, 200));
+    const allWaitingMessages = (store.messages || [])
+      .filter((message) =>
+        message.direction === "outbound" &&
+        ["queued", "accepted"].includes(cleanText(message.status).toLowerCase())
+      )
+      .sort((a, b) => new Date(b.timestamp || b.createdAt || 0) - new Date(a.timestamp || a.createdAt || 0));
+    const waitingMessages = allWaitingMessages
+      .slice(0, limit)
+      .map((message) => publicMessageWithDelivery(message, store));
+    const campaigns = uniqueCampaignRecords(store.campaigns)
+      .map((campaign) => publicCampaignWithDelivery(campaign, store))
+      .filter((campaign) => campaign.recipients.some((recipient) => recipient.deliveryDiagnostics));
+    const diagnostics = normalizeWebhookDiagnostics(store.webhookDiagnostics);
+
+    return {
+      webhookHealth: webhookHealth(store),
+      webhookDiagnostics: diagnostics,
+      totals: {
+        waitingMessages: allWaitingMessages.length,
+        waitingCampaignRecipients: campaigns.reduce(
+          (sum, campaign) => sum + campaign.recipients.filter((recipient) => recipient.deliveryDiagnostics).length,
+          0
+        ),
+        recentStatusEvents: diagnostics.recentStatusEvents.length,
+        unmatchedStatusEvents: diagnostics.unmatchedStatusEvents.length,
+      },
+      messages: waitingMessages,
+      campaigns,
+    };
   }
 
   function campaignMediaInputs(input = {}) {
@@ -4056,8 +5902,12 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     const mode = normalizeCampaignMode(input.mode);
     if (mode === "template" && templatesFeatureDisabled(activeFeatureFlags)) throw featureDisabledError("WhatsApp templates");
     const templateName = cleanText(input.templateName);
+    const campaignLanguage = cleanText(input.language || "en_US");
     const messageBody = cleanMessageText(input.messageBody || input.body || input.message);
     if (mode === "template" && !templateName) throw new Error("Template name is required.");
+    const template = mode === "template"
+      ? validateTemplateForSend(store, templateName, campaignLanguage)
+      : null;
 
     const requestedIds = new Set(
       (Array.isArray(input.contactIds) ? input.contactIds : String(input.contactIds || "").split(","))
@@ -4115,17 +5965,21 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     const variables = mode === "template"
       ? normalizeTemplateVariablesForSend({
         store,
-        templateName,
-        language: input.language || "en_US",
+        template,
+        templateName: template.name || templateName,
+        language: template.language || campaignLanguage,
         variables: rawVariables,
       })
       : [];
     const mediaAttachments = mode === "message" ? prepareCampaignMediaAttachments(input, timestamp) : [];
+    const templateHeaderMedia = mode === "template" ? prepareCampaignTemplateHeaderMedia(input, template, timestamp) : null;
     if (mode === "message" && !messageBody && !mediaAttachments.length) {
       throw new Error("Enter normal message text or attach media or a document before scheduling.");
     }
 
     let scheduledIndex = 0;
+    let windowClosedRecipients = 0;
+    const allowNormalOutsideWindow = normalizeBoolean(input.allowOutsideWindow, false);
     const recipients = selectedContacts.map((contact, index) => {
       const phone = normalizePhone(contact.phone || contact.whatsappId);
       let status = "scheduled";
@@ -4133,6 +5987,10 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
       if (!phone) {
         status = "skipped";
         error = "No valid WhatsApp phone number.";
+      } else if (mode === "message" && !allowNormalOutsideWindow && !contactHasOpenCustomerServiceWindow(store, contact, now)) {
+        status = "skipped";
+        error = NORMAL_MESSAGE_WINDOW_CLOSED_MESSAGE;
+        windowClosedRecipients += 1;
       }
 
       const scheduledAt = status === "scheduled"
@@ -4157,19 +6015,21 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     });
 
     if (!recipients.some((recipient) => recipient.status === "scheduled")) {
-      throw new Error("No recipients can be scheduled. Check phone numbers.");
+      throw new Error(windowClosedRecipients ? NORMAL_MESSAGE_WINDOW_CLOSED_MESSAGE : "No recipients can be scheduled. Check phone numbers.");
     }
 
     const campaign = normalizeCampaignRecord({
       id: makeId("wa_campaign"),
       name: input.name || `${mode === "message" ? "Normal message" : templateName} campaign`,
       mode,
-      templateName,
-      language: input.language || "en_US",
+      templateName: template?.name || templateName,
+      language: template?.language || campaignLanguage,
       variables,
       messageBody,
       mediaAttachments,
+      templateHeaderMedia,
       includeUnknownOptIn,
+      allowOutsideWindow: allowNormalOutsideWindow,
       intervalSeconds,
       startAt: new Date(startTime).toISOString(),
       status: "scheduled",
@@ -4179,8 +6039,9 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     });
     store.campaigns.push(campaign);
     writeStore(refreshConfigFlags(store));
-    events.emit("campaign-event", { campaign: publicCampaign(campaign), at: nowIso() });
-    return publicCampaign(campaign);
+    const publicRow = publicCampaignWithDelivery(campaign, store);
+    events.emit("campaign-event", { campaign: publicRow, at: nowIso() });
+    return publicRow;
   }
 
   function finishCampaignIfDone(campaign) {
@@ -4212,6 +6073,24 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     return campaign;
   }
 
+  function stopCampaignForConfigurationError(campaign, activeRecipientId, message) {
+    const timestamp = nowIso();
+    const error = cleanText(message).slice(0, 260);
+    campaign.error = error;
+    campaign.finishedAt = campaign.finishedAt || timestamp;
+    campaign.updatedAt = timestamp;
+    for (const recipient of campaign.recipients || []) {
+      if (recipient.id === activeRecipientId) continue;
+      if (recipient.status === "scheduled" || recipient.status === "sending") {
+        recipient.status = "skipped";
+        recipient.failedAt = recipient.failedAt || timestamp;
+        recipient.error = `Campaign stopped: ${error}`.slice(0, 260);
+      }
+    }
+    campaign.totals = campaignTotals(campaign);
+    return campaign;
+  }
+
   function removeActiveCampaignRecord(store, campaignId) {
     if (!removedActiveCampaigns.has(campaignId)) return false;
     const index = store.campaigns.findIndex((item) => item.id === campaignId);
@@ -4234,14 +6113,16 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
         body,
         campaignId: campaign.id,
         campaignRecipientId: recipient.id,
+        allowOutsideWindow: campaign.allowOutsideWindow,
       });
     }
 
-    const existingMatches = campaignSentAttachmentMatches(readStore(), campaign, recipient, attachments);
+    const existingStore = readStore();
+    const existingMatches = campaignSentAttachmentMatches(existingStore, campaign, recipient, attachments);
     const alreadySentIndexes = new Set(existingMatches.map((match) => match.index));
     const results = existingMatches.map((match) => ({
       success: true,
-      message: publicMessage(match.message),
+      message: publicMessageWithDelivery(match.message, existingStore),
       apiResult: null,
       skippedExistingAttachment: true,
     }));
@@ -4262,6 +6143,7 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
           campaignAttachmentId: attachment.id,
           campaignAttachmentIndex: index,
           campaignAttachmentCount: attachments.length,
+          allowOutsideWindow: campaign.allowOutsideWindow,
         });
         results.push(result);
       } catch (err) {
@@ -4294,12 +6176,13 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
 
   async function sendNextCampaignRecipient(campaignId, { ignoreSchedule = false, now = Date.now() } = {}) {
     if (activeCampaigns.has(campaignId)) {
-      const campaign = readStore().campaigns.find((item) => item.id === campaignId);
+      const store = readStore();
+      const campaign = store.campaigns.find((item) => item.id === campaignId);
       if (!campaign && removedActiveCampaigns.has(campaignId)) {
         return { success: true, busy: true, removed: true, campaign: null };
       }
       if (!campaign) throw new Error("Campaign not found.");
-      return { success: true, busy: true, campaign: publicCampaign(campaign) };
+      return { success: true, busy: true, campaign: publicCampaignWithDelivery(campaign, store) };
     }
 
     activeCampaigns.add(campaignId);
@@ -4307,7 +6190,7 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
       let store = readStore();
       let campaign = store.campaigns.find((item) => item.id === campaignId);
       if (!campaign) throw new Error("Campaign not found.");
-      if (campaign.status === "canceled") return { success: true, campaign: publicCampaign(campaign), skipped: true };
+      if (campaign.status === "canceled") return { success: true, campaign: publicCampaignWithDelivery(campaign, store), skipped: true };
 
       const recipient = campaign.recipients.find((item) =>
         item.status === "scheduled" &&
@@ -4316,7 +6199,7 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
       if (!recipient) {
         finishCampaignIfDone(campaign);
         writeStore(refreshConfigFlags(store));
-        return { success: true, campaign: publicCampaign(campaign), processed: false };
+        return { success: true, campaign: publicCampaignWithDelivery(campaign, store), processed: false };
       }
 
       const contact = store.contacts.find((item) => item.id === recipient.contactId) || {};
@@ -4338,6 +6221,7 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
             templateName: campaign.templateName,
             language: campaign.language,
             variables: resolveCampaignVariables(campaign.variables, contact),
+            templateHeaderMedia: campaign.templateHeaderMedia,
             campaignId: campaign.id,
             campaignRecipientId: recipient.id,
           });
@@ -4385,13 +6269,16 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
           freshRecipient.acceptedAt = partialMessageId ? freshRecipient.acceptedAt || nowIso() : freshRecipient.acceptedAt;
           freshRecipient.messageId = partialMessageId || freshRecipient.messageId || "";
           freshRecipient.error = message;
+          if (campaign && isCampaignConfigurationError(err)) {
+            stopCampaignForConfigurationError(campaign, freshRecipient.id, message);
+          }
         }
       }
 
       if (!campaign) throw new Error("Campaign not found.");
       finishCampaignIfDone(campaign);
       writeStore(refreshConfigFlags(store));
-      const publicRow = publicCampaign(campaign);
+      const publicRow = publicCampaignWithDelivery(campaign, store);
       events.emit("campaign-event", { campaign: publicRow, at: nowIso() });
       return { success: true, campaign: publicRow, processed: true };
     } finally {
@@ -4431,7 +6318,7 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     if (templatesFeatureDisabled(activeFeatureFlags) && campaign.mode === "template") throw featureDisabledError("WhatsApp templates");
     if (campaign.status === "canceled") throw new Error("Canceled campaigns cannot be run.");
     if (activeCampaigns.has(campaignId)) {
-      return { success: true, busy: true, campaign: publicCampaign(campaign) };
+      return { success: true, busy: true, campaign: publicCampaignWithDelivery(campaign, store) };
     }
     if (campaign.status === "completed") {
       const unconfirmedRecipients = campaign.recipients.filter((recipient) => recipient.status === "sent" && !campaignRecipientHasConfirmedSend(recipient));
@@ -4480,7 +6367,7 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     }
     markCampaignCanceled(campaign);
     writeStore(refreshConfigFlags(store));
-    const publicRow = publicCampaign(campaign);
+    const publicRow = publicCampaignWithDelivery(campaign, store);
     events.emit("campaign-event", { campaign: publicRow, at: nowIso() });
     return publicRow;
   }
@@ -4503,7 +6390,7 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     const totals = campaignTotals(campaign);
     return {
       removed: 1,
-      campaign: publicCampaign(campaign),
+      campaign: publicCampaignWithDelivery(campaign, store),
       campaigns: store.campaigns.length,
       stopped: active || totals.scheduled > 0 || totals.sending > 0,
     };
@@ -4543,6 +6430,7 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     exportContacts,
     getApiUsage,
     getCampaign,
+    getDeliveryDiagnostics,
     getMediaFile,
     getMessages,
     getNotes,
@@ -4579,6 +6467,8 @@ function createWhatsAppCrmService({ userDataPath, log = console, safeStorage, gr
     setLocalWebhookUrl,
     startCampaignScheduler,
     stopCampaignScheduler,
+    submitTemplateToMeta,
+    syncTemplatesFromMeta,
     testConnection,
     updateBusinessProfilePicture,
     updateConversation,
@@ -4594,9 +6484,12 @@ module.exports = {
   buildTemplateMessagePayload,
   buildTextMessagePayload,
   contactExportRow,
+  createResilientGraphLookup,
   createWhatsAppCrmService,
   exportContactsRows,
+  graphErrorDetails,
   isOptOutText,
+  normalizeWhatsAppUserId,
   normalizeWebhookPublicUrl,
   normalizePhone,
   parseWebhookMessage,

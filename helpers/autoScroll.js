@@ -29,19 +29,28 @@ module.exports = async (page, selector, options = {}) => {
   let lastTop = 0;
   let lastResultCount = 0;
   let stableCount = 0;
-  let scrolls = 0;
+  let completedScrolls = 0;
 
-  for (; scrolls < maxScrolls; scrolls += 1) {
+  for (; completedScrolls < maxScrolls; completedScrolls += 1) {
     if (shouldStop()) throw stopError();
 
     const metrics = await page
       .evaluate((targetSelector) => {
-        const box = document.querySelector(targetSelector);
+        const candidates = Array.from(document.querySelectorAll(targetSelector));
+        const box =
+          candidates
+            .filter((element) => element.scrollHeight > element.clientHeight + 16)
+            .sort((a, b) => b.scrollHeight - a.scrollHeight)[0] ||
+          candidates[0] ||
+          null;
         if (!box) return { missing: true };
 
         const previousTop = box.scrollTop;
         const previousHeight = box.scrollHeight;
-        box.scrollBy(0, Math.max(box.clientHeight * 1.8, 1200));
+        const step = Math.max(box.clientHeight * 2.2, 1600);
+        box.scrollBy(0, step);
+        box.scrollTop = Math.min(box.scrollHeight, box.scrollTop + step);
+        box.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: step }));
         const resultCount = document.querySelectorAll(
           'a.hfpxzc[href], a[href*="/maps/place/"], a[href*="google.com/maps/place/"]'
         ).length;
@@ -65,7 +74,7 @@ module.exports = async (page, selector, options = {}) => {
       .catch(() => ({ missing: true }));
 
     if (metrics.missing) {
-      return { missing: true, scrolls, stableCount };
+      return { missing: true, scrolls: completedScrolls, stableCount };
     }
 
     const moved = metrics.top !== lastTop;
@@ -78,13 +87,16 @@ module.exports = async (page, selector, options = {}) => {
     lastHeight = metrics.height;
     lastResultCount = metrics.resultCount;
 
-    options.onScroll?.({ ...metrics, scrolls: scrolls + 1, stableCount });
+    await options.onScroll?.({ ...metrics, scrolls: completedScrolls + 1, stableCount });
 
-    if (metrics.endMarker || (metrics.atBottom && stableCount >= stableLimit)) break;
+    if (metrics.endMarker || (metrics.atBottom && stableCount >= stableLimit)) {
+      completedScrolls += 1;
+      break;
+    }
 
     const waitMs = delayMinMs + Math.random() * (delayMaxMs - delayMinMs);
     await sleepInterruptibly(waitMs, shouldStop);
   }
 
-  return { missing: false, scrolls, stableCount };
+  return { missing: false, scrolls: completedScrolls, stableCount };
 };

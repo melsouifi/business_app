@@ -125,12 +125,13 @@ function mergeCollectedProfile(existing, incoming) {
   };
 }
 
-function ingestRawMembers(rawMembers, groupContext, membersByKey, seenCandidateKeys, log) {
+function ingestRawMembers(rawMembers, groupContext, membersByKey, seenCandidateKeys, log, maxProfiles = Number.POSITIVE_INFINITY) {
   let added = 0;
   let updated = 0;
   let duplicates = 0;
 
   for (const raw of rawMembers || []) {
+    if (membersByKey.size >= maxProfiles) break;
     const normalizedRaw = normalizeRawMember(raw);
     if (!normalizedRaw) continue;
 
@@ -674,7 +675,14 @@ async function collectMembers({
         groupUrl: validation.normalized,
       };
 
-      const ingest = ingestRawMembers([...networkMembers.values(), ...visibleMembers], groupContext, membersByKey, seenCandidateKeys, log);
+      const ingest = ingestRawMembers(
+        [...networkMembers.values(), ...visibleMembers],
+        groupContext,
+        membersByKey,
+        seenCandidateKeys,
+        log,
+        safeMaxProfiles
+      );
       duplicates += ingest.duplicates;
 
       emit("collecting", {
@@ -728,9 +736,9 @@ async function collectMembers({
       error: err.message,
       groupName,
       groupUrl: validation.normalized,
-      profiles: Array.from(membersByKey.values()),
+      profiles: Array.from(membersByKey.values()).slice(0, safeMaxProfiles),
       stats: {
-        collected: membersByKey.size,
+        collected: Math.min(membersByKey.size, safeMaxProfiles),
         duplicates,
         errors,
         elapsedMs: Date.now() - startedAt,

@@ -1,6 +1,4 @@
-const selectors = require("./selectors");
-const autoScroll = require("../helpers/autoScroll");
-const { readMapResultUrls } = require("./mapsDom");
+const { collectMapResultUrls } = require("./mapsResultCollector");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -46,17 +44,21 @@ const scrapeManyCities = async (page, data, options = {}) => {
     }
 
     await page.goto(data.mapUrl, { waitUntil: "domcontentloaded", timeout });
-    await sleepInterruptibly(500, shouldStop);
-    await autoScroll(page, selectors.resultsBox, {
-      maxScrolls: options.maxScrolls || 45,
-      stableLimit: options.stableLimit || 3,
-      delayMinMs: options.scrollDelayMinMs,
-      delayMaxMs: options.scrollDelayMaxMs,
+    await sleepInterruptibly(800, shouldStop);
+    const collected = await collectMapResultUrls(page, {
+      timeoutMs: options.resultsTimeoutMs || timeout,
+      maxScrolls: options.maxScrolls || 160,
+      stableLimit: options.stableLimit || 8,
+      scrollDelayMinMs: options.scrollDelayMinMs,
+      scrollDelayMaxMs: options.scrollDelayMaxMs,
+      initialWaitMs: options.initialWaitMs,
+      finalWaitMs: options.finalWaitMs,
       shouldStop,
+      onScroll: options.onScroll,
     });
-    await sleepInterruptibly(200, shouldStop);
 
-    data.allUrls = await readMapResultUrls(page, selectors);
+    data.allUrls = collected.urls;
+    data.scrollStats = collected.scrollStats;
     return data;
   } catch (err) {
     if (isStopError(err) && shouldStop()) throw stopError();

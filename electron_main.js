@@ -1,5 +1,6 @@
-const { app, BrowserWindow, ipcMain, shell, safeStorage, Notification } = require("electron");
+const { app, BrowserWindow, ipcMain, shell, safeStorage, Notification, nativeImage } = require("electron");
 const path = require("path");
+const dns = require("dns");
 const puppeteer = require("puppeteer-core");
 const fs = require("fs");
 const { Client, LocalAuth } = require('whatsapp-web.js');
@@ -34,9 +35,21 @@ const { createWhatsAppCrmService } = require("./scrapers/whatsapp/whatsappCrmSer
 const { startWhatsAppCrmHttpServer } = require("./scrapers/whatsapp/whatsappHttpServer");
 const { createNgrokTunnelService } = require("./scrapers/whatsapp/ngrokTunnelService");
 const {
+  buildWhatsAppDirectChatIdCandidates,
   buildWhatsAppRecipientTargets,
+  firstWhatsAppPhoneCandidate,
+  isSendableChatId,
+  normalizePhone,
+  preferWhatsAppDirectMediaSendChatIds,
+  preferWhatsAppDirectSendChatIds,
+  serializedId,
 } = require("./scrapers/whatsapp/whatsappSenderUtils");
 const { applyQuietElectronLogging, withQuietChromiumArgs } = require("./helpers/chromiumFlags");
+const {
+  createUsageQuota,
+  isTrialLimitError,
+  serializeLimitError,
+} = require("./scrapers/trialUsageMain");
 
 if (process.platform === "win32") {
   app.setAppUserModelId("com.business.finder");
@@ -44,6 +57,12 @@ if (process.platform === "win32") {
 
 applyQuietElectronLogging(app);
 log.initialize({ preload: true });
+
+try {
+  dns.setDefaultResultOrder?.("ipv4first");
+} catch (_) {
+  // Older Electron/Node builds may not expose configurable DNS ordering.
+}
 
 // Ensure userData/logs folder exists BEFORE logging
 function ensureLogDir() {
@@ -162,6 +181,16 @@ const whatsappCrmService = createWhatsAppCrmService({
   userDataPath: app.getPath("userData"),
   safeStorage,
   log,
+  beforeOutboundMessage: async ({ input }) => {
+    const context = rememberTrialContext(input?.trialContext || latestTrialContext);
+    const quota = createTrialQuota(context, "whatsappMessagesToday", mainWindow?.webContents);
+    return quota.take(1);
+  },
+  releaseOutboundMessage: async (reservation) => {
+    const context = rememberTrialContext(reservation?.trialContext || latestTrialContext);
+    const quota = createTrialQuota(context, "whatsappMessagesToday", mainWindow?.webContents);
+    return quota.refund(reservation);
+  },
 });
 const ngrokTunnelService = createNgrokTunnelService({
   userDataPath: app.getPath("userData"),
@@ -213,6 +242,39 @@ let allData = [];
 let currentData = [];
 let stopResultSent = false;
 let shutdownInProgress = false;
+let latestTrialContext = null;
+
+function rememberTrialContext(context = {}) {
+  if (context?.uid && context?.idToken) latestTrialContext = { ...context };
+  return latestTrialContext;
+}
+
+function sendTrialLimitReached(sender, err) {
+  const payload = serializeLimitError(err);
+  if (!payload) return;
+  try {
+    const target = sender && !sender.isDestroyed?.() ? sender : mainWindow?.webContents;
+    if (target && !target.isDestroyed?.()) target.send("trial-limit-reached", payload);
+  } catch (sendErr) {
+    log.warn("Could not send trial limit notice:", sendErr.message);
+  }
+}
+
+function trialLimitResult(err, fallbackResults = {}) {
+  return {
+    success: false,
+    error: err?.message || "Free trial limit reached.",
+    trialLimit: serializeLimitError(err),
+    ...fallbackResults,
+  };
+}
+
+function createTrialQuota(context, feature, sender) {
+  const safeContext = rememberTrialContext(context);
+  return createUsageQuota(safeContext, feature, {
+    onLimitReached: (err) => sendTrialLimitReached(sender, err),
+  });
+}
 
 function truncateNotificationText(value, maxLength = 140) {
   const text = String(value || "").replace(/\s+/g, " ").trim();
@@ -408,6 +470,15 @@ function createProgressState() {
   };
 }
 
+const MAPS_RESULT_SCROLL_OPTIONS = {
+  maxScrolls: 160,
+  stableLimit: 8,
+  scrollDelayMinMs: 900,
+  scrollDelayMaxMs: 1600,
+  initialWaitMs: 1200,
+  finalWaitMs: 1200,
+};
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 900,
@@ -552,6 +623,12 @@ ipcMain.on("start-scraping-optimized", async (event, params) => {
     const lang_eng = Boolean(params.lang_eng);
     const countries = params.country || {};
     const hasLocations = Object.keys(countries).length > 0;
+    const googleLeadQuota = createTrialQuota(params.trialContext, "googleMapsLeads", event.sender);
+    await googleLeadQuota.assertAvailable();
+    const detailTrialOptions = {
+      reserveItem: () => googleLeadQuota.take(1),
+      releaseItem: (reservation) => googleLeadQuota.refund(reservation),
+    };
 
     const browser = await launchBrowser({ headless: !displayWindow });
     browserInstances.push(browser);
@@ -592,7 +669,7 @@ ipcMain.on("start-scraping-optimized", async (event, params) => {
         updateProgress({ phase: "Loading result lists" }, true);
 
         await scrapeManyCities(page, singleSearchData, {
-          maxScrolls: 45,
+          ...MAPS_RESULT_SCROLL_OPTIONS,
           shouldStop: () => !isScraping,
         });
 
@@ -618,6 +695,7 @@ ipcMain.on("start-scraping-optimized", async (event, params) => {
           });
         } else {
           await scrapeManyCitiesData(page, singleSearchData, scrapeEmailsCheck, {
+            ...detailTrialOptions,
             dedupeUrls: false,
             seenResultKeys: new Set(),
             concurrency: displayWindow ? 2 : 5,
@@ -708,7 +786,7 @@ ipcMain.on("start-scraping-optimized", async (event, params) => {
               updateProgress({ phase: "Loading result lists" }, true);
 
               await scrapeManyCities(workPage, item, {
-                maxScrolls: 45,
+                ...MAPS_RESULT_SCROLL_OPTIONS,
                 shouldStop: () => !isScraping,
               });
 
@@ -737,6 +815,7 @@ ipcMain.on("start-scraping-optimized", async (event, params) => {
               }
 
               await scrapeManyCitiesData(workPage, item, scrapeEmailsCheck, {
+                ...detailTrialOptions,
                 dedupeUrls: false,
                 seenResultKeys,
                 concurrency: displayWindow ? 2 : 5,
@@ -815,6 +894,7 @@ ipcMain.on("start-scraping-optimized", async (event, params) => {
     log.error("IPC start-scraping error:", err);
 
     if (!stopResultSent) {
+      if (isTrialLimitError(err)) sendTrialLimitReached(event.sender, err);
       mainWindow.webContents.send("scraping-result", {
         success: isStopped,
         stopped: isStopped,
@@ -825,6 +905,7 @@ ipcMain.on("start-scraping-optimized", async (event, params) => {
           meta: { duplicatesSkipped: progressState.duplicatesSkipped },
         },
         time: isStopped ? "Partial results (stopped by user)" : undefined,
+        trialLimit: serializeLimitError(err),
         error: isStopped
           ? "Scraping was stopped by user."
           : `An error occurred: ${message}. Showing collected results so far.`,
@@ -901,7 +982,7 @@ ipcMain.on("start-scraping", async (event, params) => {
       await delay(3)
       let data = await mainData(page, search, {
         concurrency: displayWindow ? 3 : 5,
-        maxScrolls: 45,
+        ...MAPS_RESULT_SCROLL_OPTIONS,
         shouldStop: () => !isScraping,
         onItem: updateProgress,
       });
@@ -1038,7 +1119,10 @@ ipcMain.on("start-scraping", async (event, params) => {
         for (let j = 0; j < batch.length; j++) {
           checkIfStopped();
          await delay(2)
-          await scrapeManyCities(page, batch[j], { shouldStop: () => !isScraping });
+          await scrapeManyCities(page, batch[j], {
+            ...MAPS_RESULT_SCROLL_OPTIONS,
+            shouldStop: () => !isScraping,
+          });
           await delay(2)
           //updateProgress();
         }
@@ -1182,10 +1266,15 @@ ipcMain.on("request-partial-result", () => {
 // 🌐 Scrape websites
 ipcMain.handle("scrape-websites", async (event, data) => {
   try {
-    const result = await scrapeWebsites(data);
+    const rows = Array.isArray(data) ? data : (Array.isArray(data?.rows) ? data.rows : []);
+    const result = await scrapeWebsites(rows);
 
     return result; // already structured correctly
   } catch (err) {
+    if (isTrialLimitError(err)) {
+      sendTrialLimitReached(event.sender, err);
+      return [trialLimitResult(err, { url: "" })];
+    }
      log.error("IPC scrape-websites error:", err);
     return [{ url: "", error: err.message }];
 
@@ -1272,10 +1361,23 @@ async function stopAllScrapers() {
 let activeClient = null;
 let activeClientReady = false;
 let activeClientInitPromise = null;
+let activeClientInitRequiresSend = false;
+let activeClientInitRequiresMedia = false;
+let activeWhatsAppSenderRun = null;
 let senderWhatsAppModule = null;
 
-const WHATSAPP_WEB_VERSION = "2.3000.1015901620";
-const WHATSAPP_WEB_CACHE_URL = `https://raw.githubusercontent.com/wppconnect-team/wa-version/main/html/${WHATSAPP_WEB_VERSION}.html`;
+const WHATSAPP_SENDER_INIT_TIMEOUT_MS = 120000;
+const WHATSAPP_SENDER_SCHEDULE_NOTICE_MS = 30000;
+const WHATSAPP_WEB_HOST = "web.whatsapp.com";
+const WHATSAPP_SENDER_DNS_CHECK_TTL_MS = 30000;
+const WHATSAPP_SENDER_MEDIA_CHAT_WARMUP_DELAY_MS = 120;
+const WHATSAPP_SENDER_IMAGE_OPTIMIZE_MIN_BYTES = 128 * 1024;
+const WHATSAPP_SENDER_IMAGE_OPTIMIZE_MAX_DIMENSION = 1280;
+const WHATSAPP_SENDER_IMAGE_OPTIMIZE_JPEG_QUALITY = 74;
+const WHATSAPP_SENDER_IMAGE_OPTIMIZE_MIN_GAIN_RATIO = 0.98;
+const WHATSAPP_UI_FALLBACK_CHAT_TIMEOUT_MS = 45000;
+const WHATSAPP_UI_FALLBACK_SEND_SETTLE_MS = 3500;
+let lastWhatsAppWebDnsCheck = { checkedAt: 0, ok: false, promise: null };
 
 function replyWhatsApp(sender, channel, payload) {
   try {
@@ -1313,10 +1415,21 @@ function loadSenderWhatsAppModule() {
 
   if (!resolvedPath) throw new Error("whatsapp-web.js not found in any expected location");
   const wwjs = require(resolvedPath);
+  let LoadUtils = null;
+  try {
+    const packageRoot = path.dirname(resolvedPath);
+    const utilsPath = path.join(packageRoot, "src", "util", "Injected", "Utils.js");
+    if (fs.existsSync(utilsPath)) {
+      LoadUtils = require(utilsPath).LoadUtils;
+    }
+  } catch (err) {
+    log.warn("Could not load whatsapp-web.js utility injector:", err.message);
+  }
   senderWhatsAppModule = {
     Client: wwjs.Client,
     LocalAuth: wwjs.LocalAuth,
     MessageMedia: wwjs.MessageMedia,
+    LoadUtils,
   };
   log.info("Using whatsapp-web.js from:", resolvedPath);
   return senderWhatsAppModule;
@@ -1338,6 +1451,31 @@ function getSenderAuthPath() {
   return authPath;
 }
 
+function getSenderWebCachePath() {
+  const cachePath = path.join(app.getPath("userData"), "wwebjs_cache");
+  if (!fs.existsSync(cachePath)) fs.mkdirSync(cachePath, { recursive: true });
+  return cachePath;
+}
+
+function describeWhatsAppState(state) {
+  const normalized = String(state || "").trim().toUpperCase();
+  switch (normalized) {
+    case "DEPRECATED_VERSION":
+      return "WhatsApp Web rejected this browser version. Restart the app so it can load the latest WhatsApp Web.";
+    case "CONFLICT":
+      return "WhatsApp Web is open somewhere else. Please choose 'Use Here' in the browser window or close the other session.";
+    case "PROXYBLOCK":
+      return "WhatsApp Web is blocked by the current network or proxy.";
+    case "TOS_BLOCK":
+    case "SMB_TOS_BLOCK":
+      return "WhatsApp blocked this account from WhatsApp Web.";
+    case "TIMEOUT":
+      return "WhatsApp Web timed out while connecting. Check the internet connection and try again.";
+    default:
+      return normalized ? `WhatsApp Web state: ${normalized}` : "";
+  }
+}
+
 function clearSenderSession() {
   try {
     const sessionPath = path.join(getSenderAuthPath(), "session-main");
@@ -1350,6 +1488,101 @@ function clearSenderSession() {
   }
 }
 
+function isWhatsAppWebNetworkError(err) {
+  if (!err) return false;
+  const code = String(err.code || err.errno || "").toUpperCase();
+  const message = String(err.message || err.originalMessage || err || "");
+  return (
+    code === "WHATSAPP_WEB_UNREACHABLE" ||
+    code === "ENOTFOUND" ||
+    code === "EAI_AGAIN" ||
+    code === "ETIMEDOUT" ||
+    code === "ECONNRESET" ||
+    code === "ENETUNREACH" ||
+    code === "EHOSTUNREACH" ||
+    /web\.whatsapp\.com/i.test(message) && /net::ERR_|ENOTFOUND|getaddrinfo|EAI_AGAIN|timed out|timeout|proxy|firewall/i.test(message) ||
+    /net::ERR_(NAME_NOT_RESOLVED|INTERNET_DISCONNECTED|PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED|CONNECTION_TIMED_OUT|TIMED_OUT|CONNECTION_RESET|NETWORK_CHANGED|ADDRESS_UNREACHABLE)/i.test(message)
+  );
+}
+
+function describeWhatsAppWebNetworkError(err) {
+  if (!isWhatsAppWebNetworkError(err)) return "";
+
+  const code = String(err?.code || err?.errno || "").toUpperCase();
+  const message = String(err?.message || err?.originalMessage || err || "");
+  if (code === "WHATSAPP_WEB_UNREACHABLE" && message) return message;
+
+  let reason = "Network connection failed";
+  if (code === "ENOTFOUND" || /ERR_NAME_NOT_RESOLVED|ENOTFOUND|getaddrinfo/i.test(message)) {
+    reason = "DNS lookup failed";
+  } else if (code === "EAI_AGAIN" || /EAI_AGAIN/i.test(message)) {
+    reason = "DNS lookup timed out";
+  } else if (/ERR_INTERNET_DISCONNECTED/i.test(message)) {
+    reason = "Internet is disconnected";
+  } else if (/ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|proxy/i.test(message)) {
+    reason = "Proxy or VPN connection failed";
+  } else if (code === "ETIMEDOUT" || /ERR_CONNECTION_TIMED_OUT|ERR_TIMED_OUT|timed out|timeout/i.test(message)) {
+    reason = "Connection timed out";
+  } else if (code === "ECONNRESET" || /ERR_CONNECTION_RESET|socket hang up/i.test(message)) {
+    reason = "Connection was interrupted";
+  } else if (/ERR_NETWORK_CHANGED/i.test(message)) {
+    reason = "Network changed while WhatsApp was loading";
+  } else if (/ERR_ADDRESS_UNREACHABLE|ENETUNREACH|EHOSTUNREACH/i.test(message)) {
+    reason = "Network route was unavailable";
+  }
+
+  return `Cannot reach WhatsApp Web (${WHATSAPP_WEB_HOST}). ${reason}. Check internet, DNS, VPN, proxy, or firewall, then retry.`;
+}
+
+function createWhatsAppWebConnectionError(sourceErr) {
+  const err = new Error(describeWhatsAppWebNetworkError(sourceErr) ||
+    `Cannot reach WhatsApp Web (${WHATSAPP_WEB_HOST}). Check internet, DNS, VPN, proxy, or firewall, then retry.`);
+  err.code = "WHATSAPP_WEB_UNREACHABLE";
+  err.cause = sourceErr;
+  return err;
+}
+
+function lookupWhatsAppWebHost() {
+  return new Promise((resolve, reject) => {
+    dns.lookup(WHATSAPP_WEB_HOST, { family: 4 }, (lookupErr, address, family) => {
+      if (!lookupErr && address) {
+        resolve({ address, family });
+        return;
+      }
+
+      dns.resolve4(WHATSAPP_WEB_HOST, (resolveErr, addresses = []) => {
+        const address4 = Array.isArray(addresses) ? addresses.find(Boolean) : "";
+        if (!resolveErr && address4) {
+          resolve({ address: address4, family: 4 });
+          return;
+        }
+        reject(lookupErr || resolveErr || new Error(`Could not resolve ${WHATSAPP_WEB_HOST}`));
+      });
+    });
+  });
+}
+
+async function assertWhatsAppWebReachable() {
+  const now = Date.now();
+  if (lastWhatsAppWebDnsCheck.ok && now - lastWhatsAppWebDnsCheck.checkedAt < WHATSAPP_SENDER_DNS_CHECK_TTL_MS) {
+    return;
+  }
+
+  if (!lastWhatsAppWebDnsCheck.promise) {
+    lastWhatsAppWebDnsCheck.promise = lookupWhatsAppWebHost()
+      .then((result) => {
+        lastWhatsAppWebDnsCheck = { checkedAt: Date.now(), ok: true, promise: null };
+        log.info(`WhatsApp Web DNS resolved ${WHATSAPP_WEB_HOST} -> ${result.address}`);
+      })
+      .catch((err) => {
+        lastWhatsAppWebDnsCheck = { checkedAt: Date.now(), ok: false, promise: null };
+        throw createWhatsAppWebConnectionError(err);
+      });
+  }
+
+  return lastWhatsAppWebDnsCheck.promise;
+}
+
 function createSenderWhatsAppClient(sender) {
   const { Client: WAClient, LocalAuth: WALocalAuth } = loadSenderWhatsAppModule();
   const authPath = getSenderAuthPath();
@@ -1360,11 +1593,17 @@ function createSenderWhatsAppClient(sender) {
       clientId: "main",
       dataPath: authPath,
     }),
-    webVersion: WHATSAPP_WEB_VERSION,
+    // Force whatsapp-web.js to load the live Web app instead of its stale default pin.
+    webVersion: null,
     webVersionCache: {
-      type: "remote",
-      remotePath: WHATSAPP_WEB_CACHE_URL,
+      type: "local",
+      path: getSenderWebCachePath(),
+      strict: false,
     },
+    userAgent: false,
+    authTimeoutMs: 120000,
+    takeoverOnConflict: true,
+    takeoverTimeoutMs: 10000,
     puppeteer: {
       executablePath: browserPath,
       headless: false,
@@ -1393,6 +1632,12 @@ function createSenderWhatsAppClient(sender) {
     log.info("WhatsApp sender authenticated");
   });
 
+  client.on("change_state", (state) => {
+    const message = describeWhatsAppState(state);
+    log.info(`WhatsApp sender state: ${state}`);
+    if (message) replyWhatsApp(sender, "whatsapp-loading", { state, message });
+  });
+
   client.on("qr", (qr) => {
     log.info("WhatsApp sender QR received");
     const QRCode = require("qrcode");
@@ -1417,6 +1662,8 @@ function createSenderWhatsAppClient(sender) {
       activeClient = null;
       activeClientReady = false;
       activeClientInitPromise = null;
+      activeClientInitRequiresSend = false;
+      activeClientInitRequiresMedia = false;
     }
     if (wasReady && !client.__senderClosing) {
       replyWhatsApp(sender, "whatsapp-error", { message: `WhatsApp disconnected: ${reason}` });
@@ -1431,6 +1678,8 @@ async function closeActiveWhatsAppSenderClient() {
   activeClient = null;
   activeClientReady = false;
   activeClientInitPromise = null;
+  activeClientInitRequiresSend = false;
+  activeClientInitRequiresMedia = false;
 
   if (!client) return;
   try {
@@ -1441,42 +1690,820 @@ async function closeActiveWhatsAppSenderClient() {
   }
 }
 
-async function ensureWhatsAppSenderClient(sender, { mode = "session" } = {}) {
+async function exposeWhatsAppSenderStore(client) {
+  const page = client?.pupPage;
+  if (!page || page.isClosed?.()) {
+    return { ready: false, reason: "browser page missing" };
+  }
+
+  try {
+    const result = await page.evaluate(() => {
+      const req = (name) => {
+        try {
+          return typeof window.require === "function" ? window.require(name) : null;
+        } catch (_) {
+          return null;
+        }
+      };
+      const collections = req("WAWebCollections") || {};
+      const store = window.Store && typeof window.Store === "object" ? window.Store : {};
+      window.Store = store;
+      const hadShim = Boolean(store.__gmSenderStoreShimVersion);
+
+      const assign = (key, value) => {
+        if (!store[key] && value) store[key] = value;
+      };
+
+      assign("Chat", collections.Chat);
+      assign("Contact", collections.Contact);
+      assign("Label", collections.Label);
+      assign("Msg", collections.Msg);
+      assign("GroupMetadata", collections.GroupMetadata || collections.WAWebGroupMetadataCollection);
+      assign("WidFactory", req("WAWebWidFactory"));
+      assign("FindOrCreateChat", req("WAWebFindChatAction"));
+      assign("ChatGetters", req("WAWebChatGetters"));
+      assign("SendMessage", req("WAWebSendMsgChatAction"));
+      assign("LidUtils", req("WAWebApiContact") || req("WAWebLidMigrationUtils"));
+      assign("OpaqueData", req("WAWebMediaOpaqueData"));
+      assign("MediaPrep", req("WAWebPrepRawMedia"));
+      assign("MediaObject", req("WAWebMediaStorage"));
+      assign("MediaTypes", req("WAWebMmsMediaTypes"));
+      assign("MediaDataUtils", req("WAWebMediaDataUtils"));
+      assign("MediaUpload", req("WAWebMediaMmsV4Upload"));
+      assign("BlobCache", req("WAWebMediaInMemoryBlobCache"));
+      assign("WAWebNewsletterMetadataCollection", collections.WAWebNewsletterCollection);
+      assign("ChannelUtils", req("WAWebLoadNewsletterPreviewChatAction"));
+
+      if (!store.QueryExist) {
+        const queryExists = req("WAWebQueryExistsJob");
+        if (queryExists?.queryWidExists) {
+          store.QueryExist = (wid) => queryExists.queryWidExists(wid);
+        }
+      }
+
+      const ready = Boolean(store.Chat?.getModelsArray && store.WidFactory?.createWid);
+      if (ready && !hadShim) store.__gmSenderStoreShimVersion = 1;
+      return { ready, applied: ready && !hadShim };
+    });
+
+    if (result.applied) {
+      log.info("WhatsApp sender Store compatibility shim applied");
+    }
+    return result;
+  } catch (err) {
+    return { ready: false, reason: err.message || "Store compatibility shim failed" };
+  }
+}
+
+async function getWhatsAppSenderRuntimeHealth(client, { requireSend = true, requireMedia = false } = {}) {
+  const page = client?.pupPage;
+  if (!page || page.isClosed?.()) {
+    return { ready: false, missing: ["browser page"] };
+  }
+
+  await exposeWhatsAppSenderStore(client);
+
+  try {
+    return await page.evaluate((requirements) => {
+      const needsSendRuntime = Boolean(requirements?.requireSend || requirements?.requireMedia);
+      const needsMediaRuntime = Boolean(requirements?.requireMedia);
+      const missing = [];
+      const state = window.AuthStore?.AppState?.state || window.Store?.AppState?.state || "";
+      const version = window.Debug?.VERSION || "";
+      const hasFunction = (value, path) => {
+        if (typeof value !== "function") missing.push(path);
+      };
+
+      hasFunction(window.Store?.Chat?.getModelsArray, "Store.Chat.getModelsArray");
+
+      if (needsSendRuntime) {
+        hasFunction(window.Store?.Chat?.get, "Store.Chat.get");
+        hasFunction(window.Store?.WidFactory?.createWid, "Store.WidFactory.createWid");
+        hasFunction(window.Store?.QueryExist, "Store.QueryExist");
+        hasFunction(window.Store?.FindOrCreateChat?.findOrCreateLatestChat, "Store.FindOrCreateChat.findOrCreateLatestChat");
+        hasFunction(window.Store?.ChatGetters?.getIsNewsletter, "Store.ChatGetters.getIsNewsletter");
+        hasFunction(window.Store?.ChatGetters?.getIsBroadcast, "Store.ChatGetters.getIsBroadcast");
+        hasFunction(window.Store?.SendMessage?.addAndSendMsgToChat, "Store.SendMessage.addAndSendMsgToChat");
+        hasFunction(window.WWebJS?.getChat, "WWebJS.getChat");
+        hasFunction(window.WWebJS?.sendMessage, "WWebJS.sendMessage");
+        hasFunction(window.WWebJS?.sendSeen, "WWebJS.sendSeen");
+      }
+
+      if (needsMediaRuntime) {
+        hasFunction(window.WWebJS?.processMediaData, "WWebJS.processMediaData");
+        hasFunction(window.WWebJS?.mediaInfoToFile, "WWebJS.mediaInfoToFile");
+        hasFunction(window.Store?.OpaqueData?.createFromData, "Store.OpaqueData.createFromData");
+        hasFunction(window.Store?.MediaPrep?.prepRawMedia, "Store.MediaPrep.prepRawMedia");
+        hasFunction(window.Store?.MediaObject?.getOrCreateMediaObject, "Store.MediaObject.getOrCreateMediaObject");
+        hasFunction(window.Store?.MediaTypes?.msgToMediaType, "Store.MediaTypes.msgToMediaType");
+        hasFunction(window.Store?.MediaTypes?.castToV4, "Store.MediaTypes.castToV4");
+        hasFunction(window.Store?.MediaDataUtils?.shouldUseMediaCache, "Store.MediaDataUtils.shouldUseMediaCache");
+        hasFunction(window.Store?.MediaUpload?.uploadMedia, "Store.MediaUpload.uploadMedia");
+        hasFunction(window.Store?.BlobCache?.InMemoryMediaBlobCache?.put, "Store.BlobCache.InMemoryMediaBlobCache.put");
+      }
+
+      const fatalStates = new Set(["DEPRECATED_VERSION", "PROXYBLOCK", "TOS_BLOCK", "SMB_TOS_BLOCK"]);
+      const waitingStates = new Set(["OPENING", "UNLAUNCHED", "PAIRING", "UNPAIRED", "UNPAIRED_IDLE"]);
+      const normalizedState = String(state || "").toUpperCase();
+      return {
+        ready: missing.length === 0 && !fatalStates.has(normalizedState) && !waitingStates.has(normalizedState),
+        fatal: fatalStates.has(normalizedState),
+        missing,
+        state,
+        version,
+      };
+    }, { requireSend: Boolean(requireSend), requireMedia: Boolean(requireMedia) });
+  } catch (err) {
+    return { ready: false, missing: [err.message || "runtime check failed"] };
+  }
+}
+
+function isMissingWhatsAppSenderUtilities(health) {
+  return (health?.missing || []).some((item) => String(item || "").startsWith("WWebJS."));
+}
+
+async function injectWhatsAppSenderUtilities(client) {
+  const page = client?.pupPage;
+  if (!page || page.isClosed?.()) {
+    return { injected: false, reason: "browser page missing" };
+  }
+
+  const { LoadUtils } = loadSenderWhatsAppModule();
+  if (typeof LoadUtils !== "function") {
+    return { injected: false, reason: "whatsapp-web.js utility injector is unavailable" };
+  }
+
+  try {
+    await exposeWhatsAppSenderStore(client);
+    const storeReady = await page.evaluate(() => Boolean(
+      window.Store?.Chat?.getModelsArray &&
+      window.Store?.Chat?.get &&
+      window.Store?.WidFactory?.createWid &&
+      window.Store?.FindOrCreateChat?.findOrCreateLatestChat &&
+      window.Store?.ChatGetters?.getIsNewsletter &&
+      window.Store?.ChatGetters?.getIsBroadcast &&
+      window.Store?.SendMessage?.addAndSendMsgToChat
+    ));
+
+    if (!storeReady) {
+      return { injected: false, deferred: true, reason: "WhatsApp Store is not ready yet" };
+    }
+
+    await page.evaluate(LoadUtils);
+    return { injected: true };
+  } catch (err) {
+    return { injected: false, reason: err.message || "utility injection failed" };
+  }
+}
+
+async function restoreWhatsAppSenderUtilitiesIfMissing(client, health, { requireMedia = false } = {}) {
+  if (!isMissingWhatsAppSenderUtilities(health)) {
+    return { health, attempted: false };
+  }
+
+  const injection = await injectWhatsAppSenderUtilities(client);
+  if (injection.injected) {
+    log.info("WhatsApp sender utility runtime restored");
+    return {
+      health: await getWhatsAppSenderRuntimeHealth(client, { requireSend: true, requireMedia }),
+      attempted: true,
+    };
+  }
+
+  if (!injection.deferred) {
+    log.warn("Could not restore WhatsApp sender utility runtime:", injection.reason);
+  }
+
+  return { health, attempted: !injection.deferred };
+}
+
+async function patchWhatsAppSenderRuntime(client) {
+  const page = client?.pupPage;
+  if (!page || page.isClosed?.()) {
+    return { patched: false, reason: "browser page missing" };
+  }
+
+  await exposeWhatsAppSenderStore(client);
+
+  try {
+    return await page.evaluate(() => {
+      if (!window.WWebJS || !window.Store?.WidFactory || !window.Store?.Chat) {
+        return { patched: false, deferred: true, reason: "WhatsApp sender runtime is not ready" };
+      }
+
+      if (window.WWebJS.__gmSenderPatchVersion >= 9) {
+        return { patched: true, alreadyPatched: true };
+      }
+
+      const originalGetChat = window.WWebJS.__gmSenderOriginalGetChat || window.WWebJS.getChat;
+      window.WWebJS.__gmSenderOriginalGetChat = originalGetChat;
+      const serializedId = (value) => {
+        if (!value) return "";
+        if (typeof value === "string") return value;
+        if (typeof value._serialized === "string") return value._serialized;
+        if (typeof value.id === "string") return value.id;
+        if (value.id && typeof value.id._serialized === "string") return value.id._serialized;
+        if (value.user && value.server) return `${value.user}@${value.server}`;
+        if (value.id && value.id.user && value.id.server) return `${value.id.user}@${value.id.server}`;
+        if (typeof value.toString === "function") {
+          const text = value.toString();
+          if (/@(c\.us|g\.us|lid|broadcast|s\.whatsapp\.net|newsletter)$/i.test(text)) return text;
+        }
+        return "";
+      };
+      const modelsArray = (collection) => {
+        try {
+          if (Array.isArray(collection)) return collection;
+          if (collection instanceof Set) return Array.from(collection.values());
+          if (collection instanceof Map) return Array.from(collection.values());
+          if (typeof collection?.getModelsArray === "function") return collection.getModelsArray() || [];
+          if (Array.isArray(collection?._models)) return collection._models;
+          if (Array.isArray(collection?.models)) return collection.models;
+          if (collection?._models && typeof collection._models === "object") return Object.values(collection._models).filter(Boolean);
+          if (collection?.models && typeof collection.models === "object") return Object.values(collection.models).filter(Boolean);
+        } catch (_) {}
+        return [];
+      };
+      const hasChatId = (chat) => Boolean(serializedId(chat?.id));
+      const normalizePhone = (value) => String(value || "").replace(/\D/g, "");
+      const phoneFromDirectId = (value) => {
+        const id = serializedId(value);
+        return /@(c\.us|s\.whatsapp\.net)$/i.test(id) ? normalizePhone(id.split("@")[0]) : "";
+      };
+      const directAliasValues = (chat) => [
+        chat?.id,
+        chat?.contact?.id,
+        chat?.contact?.phoneNumber,
+        chat?.contact?.number,
+        chat?.contact?.userid,
+        chat?.contact?.phone,
+        chat?.__x_contact?.id,
+        chat?.__x_contact?.phoneNumber,
+        chat?.__x_contact?.number,
+        chat?.__x_contact?.userid,
+        chat?.__x_contact?.phone,
+      ];
+      const directRuntimePreference = (value, preferredValue = "") => {
+        const id = serializedId(value).toLowerCase();
+        const preferred = serializedId(preferredValue).toLowerCase();
+        if (id && preferred && id === preferred) return -1;
+        if (/@c\.us$/.test(id)) return 0;
+        if (/@s\.whatsapp\.net$/.test(id)) return 1;
+        if (/@lid$/.test(id)) return 2;
+        return 3;
+      };
+      const resolveDirectRuntimeIds = async (value) => {
+        const baseId = serializedId(value);
+        const ids = [];
+        const seen = new Set();
+        const add = (entry) => {
+          const id = serializedId(entry);
+          if (!id || !/@(c\.us|lid|s\.whatsapp\.net)$/i.test(id)) return;
+          const key = id.toLowerCase();
+          if (seen.has(key)) return;
+          seen.add(key);
+          ids.push(id);
+
+          if (/@(c\.us|s\.whatsapp\.net)$/i.test(id)) {
+            const phone = normalizePhone(id.split("@")[0]);
+            if (phone.length >= 7) {
+              add(`${phone}@c.us`);
+              add(`${phone}@s.whatsapp.net`);
+            }
+          }
+        };
+        const addKnownDirectIds = (entry, depth = 0, seenObjects = new WeakSet()) => {
+          const id = serializedId(entry);
+          if (id) add(id);
+          if (!entry || typeof entry !== "object" || depth > 3 || seenObjects.has(entry)) return;
+          seenObjects.add(entry);
+
+          if (Array.isArray(entry)) {
+            entry.forEach((item) => addKnownDirectIds(item, depth + 1, seenObjects));
+          } else if (entry instanceof Set) {
+            Array.from(entry.values()).forEach((item) => addKnownDirectIds(item, depth + 1, seenObjects));
+          } else if (entry instanceof Map) {
+            Array.from(entry.values()).forEach((item) => addKnownDirectIds(item, depth + 1, seenObjects));
+          } else {
+            let serialized = {};
+            try {
+              serialized = typeof entry.serialize === "function" ? (entry.serialize() || {}) : {};
+            } catch (_) {
+              serialized = {};
+            }
+            const keys = [
+              "_serialized",
+              "serialized",
+              "wid",
+              "id",
+              "lid",
+              "phone",
+              "pn",
+              "jid",
+              "contact",
+              "contactId",
+              "phoneNumber",
+              "number",
+              "userid",
+              "chat",
+              "chatId",
+              "userWid",
+            ];
+            for (const key of keys) {
+              addKnownDirectIds(entry[key], depth + 1, seenObjects);
+              addKnownDirectIds(serialized[key], depth + 1, seenObjects);
+            }
+          }
+
+          seenObjects.delete(entry);
+        };
+        const addQueryExistAliases = async (wid) => {
+          if (!wid || !window.Store?.QueryExist) return;
+          try {
+            const result = await window.Store.QueryExist(wid);
+            addKnownDirectIds(result);
+          } catch (_) {}
+        };
+
+        add(baseId);
+        if (!baseId || !/@(c\.us|lid|s\.whatsapp\.net)$/i.test(baseId)) {
+          return ids;
+        }
+
+        let wid = null;
+        try {
+          wid = window.Store.WidFactory.createWid(baseId);
+        } catch (_) {}
+
+        await addQueryExistAliases(wid);
+
+        try {
+          const pair = await window.WWebJS?.enforceLidAndPnRetrieval?.(baseId);
+          add(pair?.lid);
+          add(pair?.phone);
+        } catch (_) {}
+
+        if (wid && window.Store?.LidUtils) {
+          try {
+            if (/@lid$/i.test(baseId) || wid.server === "lid") {
+              add(window.Store.LidUtils.getPhoneNumber?.(wid));
+            } else {
+              add(window.Store.LidUtils.getCurrentLid?.(wid));
+            }
+          } catch (_) {}
+        }
+
+        await addQueryExistAliases(wid);
+
+        return ids.sort((a, b) => directRuntimePreference(a, baseId) - directRuntimePreference(b, baseId));
+      };
+      const matchesChatId = (chat, targetId) => {
+        if (!hasChatId(chat)) return false;
+        const target = String(targetId || "").toLowerCase();
+        if (!target) return false;
+        const ids = directAliasValues(chat).map(serializedId).filter(Boolean);
+        if (ids.some((id) => id.toLowerCase() === target)) return true;
+
+        const targetPhone = phoneFromDirectId(target);
+        if (!targetPhone) return false;
+
+        const phones = [
+          chat?.contact?.number,
+          chat?.contact?.userid,
+          chat?.__x_contact?.number,
+          chat?.__x_contact?.userid,
+          ...ids.map(phoneFromDirectId),
+        ].map(normalizePhone).filter(Boolean);
+        return phones.includes(targetPhone);
+      };
+      const firstValidChat = (...values) => {
+        for (const value of values.flat(Infinity)) {
+          if (hasChatId(value)) return value;
+          if (hasChatId(value?.chat)) return value.chat;
+        }
+        return null;
+      };
+      const findStoreChat = async (chatId, isChannel) => {
+        const targetId = serializedId(chatId);
+        if (!targetId) return null;
+
+        if (isChannel) {
+          try {
+            const chatWid = window.Store.WidFactory.createWid(targetId);
+            let channel = window.Store.WAWebNewsletterMetadataCollection?.get?.(targetId);
+            if (!channel && window.Store.ChannelUtils?.loadNewsletterPreviewChat) {
+              await window.Store.ChannelUtils.loadNewsletterPreviewChat(targetId);
+              channel = await window.Store.WAWebNewsletterMetadataCollection?.find?.(chatWid);
+            }
+            return firstValidChat(channel);
+          } catch (_) {
+            return null;
+          }
+        }
+
+        const lookupIds = /@(c\.us|lid|s\.whatsapp\.net)$/i.test(targetId)
+          ? await resolveDirectRuntimeIds(targetId)
+          : [targetId];
+        const allLookupIds = lookupIds.length ? lookupIds : [targetId];
+        let fallbackDirectChat = null;
+
+        for (const lookupId of allLookupIds) {
+          let wid = null;
+          try {
+            wid = window.Store.WidFactory.createWid(lookupId);
+          } catch (_) {}
+
+          const directCandidates = [];
+          try { directCandidates.push(window.Store.Chat.get?.(wid)); } catch (_) {}
+          try { directCandidates.push(window.Store.Chat.get?.(lookupId)); } catch (_) {}
+          try { directCandidates.push(await window.Store.Chat.find?.(wid)); } catch (_) {}
+          try { directCandidates.push(await window.Store.Chat.find?.(lookupId)); } catch (_) {}
+          try { directCandidates.push(await window.Store.FindOrCreateChat?.findOrCreateLatestChat?.(wid)); } catch (_) {}
+
+          const directChat = firstValidChat(directCandidates);
+          if (directChat) {
+            if (!fallbackDirectChat) fallbackDirectChat = directChat;
+            if (matchesChatId(directChat, lookupId) || matchesChatId(directChat, targetId)) return directChat;
+          }
+        }
+
+        for (const chat of modelsArray(window.Store.Chat)) {
+          if (allLookupIds.some((lookupId) => matchesChatId(chat, lookupId)) || matchesChatId(chat, targetId)) {
+            return chat;
+          }
+        }
+
+        return fallbackDirectChat || null;
+      };
+
+      window.WWebJS.getChat = async (chatId, { getAsModel = true } = {}) => {
+        const id = serializedId(chatId);
+        const isChannel = /@\w*newsletter\b/i.test(id);
+        const chat = await findStoreChat(id, isChannel);
+        if (chat) {
+          return getAsModel
+            ? await window.WWebJS.getChatModel(chat, { isChannel })
+            : chat;
+        }
+
+        if (typeof originalGetChat !== "function") return null;
+
+        const fallbackChat = await originalGetChat(chatId, { getAsModel });
+        if (!fallbackChat) return null;
+        return getAsModel || hasChatId(fallbackChat) ? fallbackChat : null;
+      };
+
+      const directId = (value) => {
+        const id = serializedId(value);
+        return /@(c\.us|lid|s\.whatsapp\.net)$/i.test(id) ? id : "";
+      };
+      const phoneDirectId = (value) => {
+        const id = directId(value);
+        return /@(c\.us|s\.whatsapp\.net)$/i.test(id) ? id : "";
+      };
+      const cloneSendOptionsWithoutPreferredChatId = (options = {}) => {
+        if (!options || typeof options !== "object") return options;
+        const next = { ...options };
+        const extraOptions = next.extraOptions && typeof next.extraOptions === "object"
+          ? { ...next.extraOptions }
+          : null;
+        if (extraOptions && Object.prototype.hasOwnProperty.call(extraOptions, "__gmPreferredChatId")) {
+          delete extraOptions.__gmPreferredChatId;
+          if (Object.keys(extraOptions).length) next.extraOptions = extraOptions;
+          else delete next.extraOptions;
+        }
+        return next;
+      };
+      const idsMatch = (first, second) => {
+        const firstId = serializedId(first).toLowerCase();
+        const secondId = serializedId(second).toLowerCase();
+        return Boolean(firstId && secondId && firstId === secondId);
+      };
+      const phoneDigitsFromValue = (value) => {
+        const directPhone = phoneFromDirectId(value);
+        if (directPhone) return directPhone;
+        const id = serializedId(value);
+        if (!id || /@lid$/i.test(id)) return "";
+        return normalizePhone(id);
+      };
+      const phoneIdsMatch = (first, second) => {
+        const firstPhone = phoneDigitsFromValue(first);
+        const secondPhone = phoneDigitsFromValue(second);
+        return Boolean(firstPhone && secondPhone && firstPhone.length >= 7 && firstPhone === secondPhone);
+      };
+      const preferredDirectIdForChat = async (chat, preferredChatId) => {
+        const preferredId = directId(preferredChatId);
+        const currentId = directId(chat?.id);
+        if (!preferredId || !currentId) return "";
+        if (preferredId.toLowerCase() === currentId.toLowerCase()) return "";
+
+        if (phoneIdsMatch(preferredId, currentId)) return preferredId;
+
+        let preferredWid = null;
+        try {
+          preferredWid = window.Store.WidFactory.createWid(preferredId);
+        } catch (_) {
+          preferredWid = null;
+        }
+        if (!preferredWid) return "";
+
+        try {
+          const pair = await window.WWebJS?.enforceLidAndPnRetrieval?.(preferredId);
+          if (idsMatch(pair?.lid, currentId) || idsMatch(pair?.phone, currentId) || idsMatch(pair?.pn, currentId)) {
+            return preferredId;
+          }
+          if (idsMatch(pair?.lid, preferredId) && phoneIdsMatch(pair?.phone || pair?.pn, currentId)) {
+            return preferredId;
+          }
+        } catch (_) {}
+
+        try {
+          const linkedLid = window.Store.LidUtils?.getCurrentLid?.(preferredWid);
+          if (serializedId(linkedLid).toLowerCase() === currentId.toLowerCase()) return preferredId;
+        } catch (_) {}
+
+        try {
+          const preferredPhone = window.Store.LidUtils?.getPhoneNumber?.(preferredWid);
+          if (idsMatch(preferredPhone, currentId) || phoneIdsMatch(preferredPhone, currentId)) return preferredId;
+        } catch (_) {}
+
+        try {
+          const linkedPhone = window.Store.LidUtils?.getPhoneNumber?.(chat.id);
+          if (serializedId(linkedPhone).toLowerCase() === preferredId.toLowerCase()) return preferredId;
+        } catch (_) {}
+
+        try {
+          const queryResult = await window.Store.QueryExist?.(preferredWid);
+          const resolvedIds = [
+            queryResult,
+            queryResult?.wid,
+            queryResult?.id,
+            queryResult?.jid,
+            queryResult?.lid,
+            queryResult?.phone,
+            queryResult?.pn,
+          ].map(serializedId).filter(Boolean);
+          if (resolvedIds.some((id) => idsMatch(id, currentId) || idsMatch(id, preferredId))) return preferredId;
+          if (resolvedIds.some((id) => phoneIdsMatch(id, currentId) || phoneIdsMatch(id, preferredId))) return preferredId;
+        } catch (_) {}
+
+        return "";
+      };
+      const replaceChatIdDuringSend = async (chat, preferredChatId, send) => {
+        const preferredId = await preferredDirectIdForChat(chat, preferredChatId);
+        if (!preferredId) return await send();
+
+        let preferredWid = null;
+        try {
+          preferredWid = window.Store.WidFactory.createWid(preferredId);
+        } catch (_) {
+          preferredWid = null;
+        }
+        if (!preferredWid) return await send();
+
+        const originalId = chat.id;
+        const originalXId = chat.__x_id;
+        const originalDataId = chat._data?.id;
+        let changed = false;
+        try {
+          chat.id = preferredWid;
+          if (Object.prototype.hasOwnProperty.call(chat, "__x_id")) chat.__x_id = preferredWid;
+          if (chat._data && Object.prototype.hasOwnProperty.call(chat._data, "id")) chat._data.id = preferredWid;
+          changed = serializedId(chat.id).toLowerCase() === preferredId.toLowerCase();
+        } catch (_) {
+          changed = false;
+        }
+
+        if (!changed) return await send();
+
+        try {
+          return await send();
+        } finally {
+          try { chat.id = originalId; } catch (_) {}
+          try {
+            if (Object.prototype.hasOwnProperty.call(chat, "__x_id")) chat.__x_id = originalXId;
+          } catch (_) {}
+          try {
+            if (chat._data && Object.prototype.hasOwnProperty.call(chat._data, "id")) chat._data.id = originalDataId;
+          } catch (_) {}
+        }
+      };
+      const originalSendMessage = window.WWebJS.__gmSenderOriginalSendMessage || window.WWebJS.sendMessage;
+      window.WWebJS.__gmSenderOriginalSendMessage = originalSendMessage;
+      if (typeof originalSendMessage === "function") {
+        window.WWebJS.sendMessage = async function sendMessageWithPreferredPhoneId(chat, content, options = {}) {
+          const preferredChatId = options?.extraOptions?.__gmPreferredChatId;
+          const nextOptions = cloneSendOptionsWithoutPreferredChatId(options);
+          return await replaceChatIdDuringSend(chat, preferredChatId, () =>
+            originalSendMessage.call(this, chat, content, nextOptions)
+          );
+        };
+      }
+
+      const stripPrivateMediaModelId = (message) => {
+        if (!message || typeof message !== "object") return false;
+        if (!Object.prototype.hasOwnProperty.call(message, "__x_id")) return false;
+        delete message.__x_id;
+        return !Object.prototype.hasOwnProperty.call(message, "__x_id");
+      };
+
+      const senderModule = window.Store.SendMessage;
+      if (typeof senderModule?.addAndSendMsgToChat === "function") {
+        const originalAddAndSendMsgToChat = senderModule.__gmSenderOriginalAddAndSendMsgToChat ||
+          senderModule.addAndSendMsgToChat;
+        senderModule.__gmSenderOriginalAddAndSendMsgToChat = originalAddAndSendMsgToChat;
+        senderModule.addAndSendMsgToChat = function addAndSendMsgToChatWithoutMediaModelId(chat, message, ...args) {
+          stripPrivateMediaModelId(message);
+          return originalAddAndSendMsgToChat.call(this, chat, message, ...args);
+        };
+      }
+
+      window.WWebJS.__gmSenderPatchVersion = 9;
+      return { patched: true };
+    });
+  } catch (err) {
+    return { patched: false, reason: err.message || "runtime patch failed" };
+  }
+}
+
+function isRecoverableWhatsAppSenderRuntimeError(err) {
+  const message = String(err?.message || err || "");
+  return (
+    /Cannot read properties of undefined \(reading ['"]getChat['"]\)/i.test(message) ||
+    /Cannot read properties of undefined \(reading ['"](createFromData|prepRawMedia|getOrCreateMediaObject|msgToMediaType|castToV4|shouldUseMediaCache|uploadMedia|InMemoryMediaBlobCache|put)['"]\)/i.test(message) ||
+    /Data passed to getter must include an id property/i.test(message) ||
+    /WWebJS\.(getChat|sendMessage|sendSeen|processMediaData|mediaInfoToFile)/i.test(message) ||
+    /Store\.(FindOrCreateChat|ChatGetters|SendMessage|WidFactory|QueryExist|OpaqueData|MediaPrep|MediaObject|MediaTypes|MediaDataUtils|MediaUpload|BlobCache)/i.test(message)
+  );
+}
+
+function isWhatsAppLidChatTableError(err) {
+  const message = String(err?.message || err?.originalMessage || err || "");
+  return /lid is missing in chat table|no lid for user|could not resolve .*chat.*lid|resolve this chat'?s lid/i.test(message);
+}
+
+function isWhatsAppMediaSendError(err) {
+  if (err?.code === "WHATSAPP_MEDIA_NOT_CONFIRMED") return true;
+  const message = String(err?.message || err || "");
+  return /Data passed to getter must include an id property|media-fault|media upload|media message|upload failed|media entry|filehash|processMediaData|prepRawMedia|OpaqueData|MediaPrep|MediaObject|MediaTypes|MediaDataUtils|MediaUpload|mediaInfoToFile|Invalid media type|mime|mimetype|Blob|FileReader|ArrayBuffer|Failed to execute ['"]atob['"]|did not confirm/i
+    .test(message);
+}
+
+function isWhatsAppInlineMediaConfirmationError(err) {
+  if (err?.code === "WHATSAPP_MEDIA_NOT_CONFIRMED") return true;
+  const message = String(err?.message || err || "");
+  return /Data passed to getter must include an id property|did not confirm/i.test(message);
+}
+
+async function ensureWhatsAppSenderClient(sender, { mode = "session", requireMedia = false } = {}) {
+  const needsSendRuntime = mode === "send";
+  const needsMediaRuntime = needsSendRuntime && Boolean(requireMedia);
+
   if (activeClient && activeClientReady) {
-    replyWhatsApp(sender, "whatsapp-progress", { count: 0, currentPhone: "Connected", mode });
-    return activeClient;
+    let health = await getWhatsAppSenderRuntimeHealth(activeClient, {
+      requireSend: needsSendRuntime,
+      requireMedia: needsMediaRuntime,
+    });
+    if (needsSendRuntime && !health.ready) {
+      ({ health } = await restoreWhatsAppSenderUtilitiesIfMissing(activeClient, health, {
+        requireMedia: needsMediaRuntime,
+      }));
+    }
+    if (!health.ready) {
+      log.warn("WhatsApp sender client was connected but sender runtime was incomplete:", health.missing.join(", "));
+      await closeActiveWhatsAppSenderClient();
+    } else {
+      if (needsSendRuntime) {
+        const patch = await patchWhatsAppSenderRuntime(activeClient);
+        if (patch.patched && !patch.alreadyPatched) {
+          log.info("WhatsApp sender chat resolver patched");
+        } else if (!patch.patched && !patch.deferred) {
+          log.warn("Could not patch WhatsApp sender chat resolver:", patch.reason);
+        }
+      }
+      replyWhatsApp(sender, "whatsapp-progress", { count: 0, currentPhone: "Connected", mode });
+      return activeClient;
+    }
   }
 
   if (activeClientInitPromise) {
     const client = await activeClientInitPromise;
-    replyWhatsApp(sender, "whatsapp-progress", { count: 0, currentPhone: "Connected", mode });
-    return client;
+    if (!needsSendRuntime || (activeClientInitRequiresSend && (!needsMediaRuntime || activeClientInitRequiresMedia))) {
+      replyWhatsApp(sender, "whatsapp-progress", { count: 0, currentPhone: "Connected", mode });
+      return client;
+    }
+
+    let health = await getWhatsAppSenderRuntimeHealth(client, {
+      requireSend: true,
+      requireMedia: needsMediaRuntime,
+    });
+    if (!health.ready) {
+      ({ health } = await restoreWhatsAppSenderUtilitiesIfMissing(client, health, {
+        requireMedia: needsMediaRuntime,
+      }));
+    }
+    if (health.ready) {
+      if (needsSendRuntime) {
+        const patch = await patchWhatsAppSenderRuntime(client);
+        if (patch.patched && !patch.alreadyPatched) {
+          log.info("WhatsApp sender chat resolver patched");
+        } else if (!patch.patched && !patch.deferred) {
+          log.warn("Could not patch WhatsApp sender chat resolver:", patch.reason);
+        }
+      }
+      replyWhatsApp(sender, "whatsapp-progress", { count: 0, currentPhone: "Connected", mode });
+      return client;
+    }
+
+    log.warn("WhatsApp sender client initialized for chats but sender runtime was incomplete:", health.missing.join(", "));
+    await closeActiveWhatsAppSenderClient();
   }
+
+  await assertWhatsAppWebReachable();
 
   log.info("Creating WhatsApp sender client");
   const client = createSenderWhatsAppClient(sender);
   activeClient = client;
   activeClientReady = false;
+  activeClientInitRequiresSend = needsSendRuntime;
+  activeClientInitRequiresMedia = needsMediaRuntime;
 
   const initPromise = new Promise((resolve, reject) => {
     let settled = false;
     let initTimeout = null;
+    let readyPoll = null;
+    let readyPollInFlight = false;
+    let utilityInjectionAttempted = false;
+    let lastRuntimeMissing = [];
+    let lastRuntimeState = "";
+    let lastRuntimeVersion = "";
     const finish = (fn, value) => {
       if (settled) return;
       settled = true;
       if (initTimeout) clearTimeout(initTimeout);
+      if (readyPoll) clearInterval(readyPoll);
       fn(value);
     };
-
-    initTimeout = setTimeout(() => {
-      finish(reject, new Error("WhatsApp browser took too long to open. Check that Chrome is installed and not blocked by antivirus."));
-    }, 180000);
-
-    client.once("ready", () => {
-      log.info("WhatsApp sender client ready");
+    const markReady = (source) => {
+      log.info(`WhatsApp sender client ready (${source})`);
       activeClientReady = true;
       replyWhatsApp(sender, "whatsapp-progress", { count: 0, currentPhone: "Connected", mode });
       finish(resolve, client);
+    };
+    const checkPageReadiness = async (source = "chat store fallback") => {
+      if (settled || readyPollInFlight) return;
+      readyPollInFlight = true;
+      try {
+        let health = await getWhatsAppSenderRuntimeHealth(client, {
+          requireSend: needsSendRuntime,
+          requireMedia: needsMediaRuntime,
+        });
+        if (needsSendRuntime && !health.ready && isMissingWhatsAppSenderUtilities(health) && !utilityInjectionAttempted) {
+          const restored = await restoreWhatsAppSenderUtilitiesIfMissing(client, health, {
+            requireMedia: needsMediaRuntime,
+          });
+          utilityInjectionAttempted = restored.attempted;
+          health = restored.health;
+        }
+        lastRuntimeMissing = health.missing || [];
+        lastRuntimeState = health.state || lastRuntimeState;
+        lastRuntimeVersion = health.version || lastRuntimeVersion;
+        if (health.fatal) {
+          const message = describeWhatsAppState(health.state) || `WhatsApp Web state: ${health.state}`;
+          finish(reject, new Error(message));
+          return;
+        }
+        if (health.ready) {
+          if (needsSendRuntime) {
+            const patch = await patchWhatsAppSenderRuntime(client);
+            if (patch.patched && !patch.alreadyPatched) {
+              log.info("WhatsApp sender chat resolver patched");
+            } else if (!patch.patched && !patch.deferred) {
+              log.warn("Could not patch WhatsApp sender chat resolver:", patch.reason);
+            }
+          }
+          markReady(source);
+        }
+      } finally {
+        readyPollInFlight = false;
+      }
+    };
+
+    initTimeout = setTimeout(() => {
+      const detailParts = [];
+      if (lastRuntimeState) detailParts.push(describeWhatsAppState(lastRuntimeState) || `State: ${lastRuntimeState}`);
+      if (lastRuntimeVersion) detailParts.push(`Version: ${lastRuntimeVersion}`);
+      if (lastRuntimeMissing.length) detailParts.push(`Missing: ${lastRuntimeMissing.join(", ")}`);
+      const detail = detailParts.length ? ` ${detailParts.join(". ")}.` : "";
+      finish(reject, new Error(`WhatsApp browser took too long to finish loading sender functions.${detail}`));
+    }, WHATSAPP_SENDER_INIT_TIMEOUT_MS);
+    initTimeout.unref?.();
+
+    readyPoll = setInterval(checkPageReadiness, 1500);
+    readyPoll.unref?.();
+
+    client.once("ready", () => {
+      checkPageReadiness("ready event");
     });
 
     client.once("auth_failure", () => {
@@ -1490,6 +2517,7 @@ async function ensureWhatsAppSenderClient(sender, { mode = "session" } = {}) {
     client.initialize().catch((err) => {
       finish(reject, err);
     });
+    checkPageReadiness();
   });
 
   activeClientInitPromise = initPromise;
@@ -1502,7 +2530,209 @@ async function ensureWhatsAppSenderClient(sender, { mode = "session" } = {}) {
     }
     throw err;
   } finally {
-    if (activeClientInitPromise === initPromise) activeClientInitPromise = null;
+    if (activeClientInitPromise === initPromise) {
+      activeClientInitPromise = null;
+      activeClientInitRequiresSend = false;
+      activeClientInitRequiresMedia = false;
+    }
+  }
+}
+
+function shouldSendWhatsAppAttachmentAsDocument(mime) {
+  const normalizedMime = String(mime || "").toLowerCase();
+  return !/^(image|video|audio)\//i.test(normalizedMime);
+}
+
+function isWhatsAppOptimizableImage(mime) {
+  return /^image\/(jpe?g|png)$/i.test(String(mime || "").trim());
+}
+
+function jpgFilenameForWhatsAppImage(filename) {
+  const parsed = path.parse(filename || "image");
+  const base = parsed.name || "image";
+  return `${base}.jpg`;
+}
+
+function optimizeWhatsAppSenderImage(filePath, { mime, filename, size } = {}) {
+  const originalSize = Number(size || 0);
+  if (!isWhatsAppOptimizableImage(mime)) return null;
+  if (originalSize > 0 && originalSize < WHATSAPP_SENDER_IMAGE_OPTIMIZE_MIN_BYTES) return null;
+  if (!nativeImage || typeof nativeImage.createFromPath !== "function") return null;
+
+  try {
+    const sourceImage = nativeImage.createFromPath(filePath);
+    if (!sourceImage || sourceImage.isEmpty?.()) return null;
+
+    const sourceSize = sourceImage.getSize?.() || {};
+    const width = Number(sourceSize.width || 0);
+    const height = Number(sourceSize.height || 0);
+    if (!width || !height) return null;
+
+    const maxDimension = Math.max(width, height);
+    const shouldResize = maxDimension > WHATSAPP_SENDER_IMAGE_OPTIMIZE_MAX_DIMENSION;
+    const outputImage = shouldResize
+      ? sourceImage.resize({
+          width: Math.max(1, Math.round(width * WHATSAPP_SENDER_IMAGE_OPTIMIZE_MAX_DIMENSION / maxDimension)),
+          height: Math.max(1, Math.round(height * WHATSAPP_SENDER_IMAGE_OPTIMIZE_MAX_DIMENSION / maxDimension)),
+          quality: "good",
+        })
+      : sourceImage;
+    const optimizedBuffer = outputImage.toJPEG(WHATSAPP_SENDER_IMAGE_OPTIMIZE_JPEG_QUALITY);
+    if (!Buffer.isBuffer(optimizedBuffer) || optimizedBuffer.length <= 0) return null;
+    if (originalSize > 0 && optimizedBuffer.length >= originalSize * WHATSAPP_SENDER_IMAGE_OPTIMIZE_MIN_GAIN_RATIO) {
+      return null;
+    }
+
+    const optimizedSize = outputImage.getSize?.() || {};
+    return {
+      buffer: optimizedBuffer,
+      mime: "image/jpeg",
+      filename: jpgFilenameForWhatsAppImage(filename),
+      size: optimizedBuffer.length,
+      originalSize,
+      originalWidth: width,
+      originalHeight: height,
+      width: Number(optimizedSize.width || 0) || width,
+      height: Number(optimizedSize.height || 0) || height,
+    };
+  } catch (err) {
+    log.warn(`WhatsApp image optimization skipped for ${filename || filePath}:`, err.message || err);
+    return null;
+  }
+}
+
+function isWhatsAppInlineMediaAttachment(attachment) {
+  return Boolean(attachment && !attachment.sendAsDocument && !shouldSendWhatsAppAttachmentAsDocument(attachment.mime));
+}
+
+function canUseFastWhatsAppInlineMediaPath(attachments = []) {
+  return attachments.length > 0 && attachments.every(isWhatsAppInlineMediaAttachment);
+}
+
+function shouldPreflightWhatsAppChatBeforeSend(chatId, attachments = []) {
+  if (!canUseFastWhatsAppInlineMediaPath(attachments)) return true;
+  return /@lid$/i.test(serializedId(chatId));
+}
+
+function shouldWarmUpWhatsAppChatForMediaSend(chatId, attachments = []) {
+  if (!canUseFastWhatsAppInlineMediaPath(attachments)) return true;
+  return /@lid$/i.test(serializedId(chatId));
+}
+
+function orderWhatsAppMediaSendCandidateChatIds(chatIds = []) {
+  const mediaDirectIds = preferWhatsAppDirectMediaSendChatIds(chatIds);
+  const mediaDirectRank = new Map(
+    mediaDirectIds.map((chatId, index) => [serializedId(chatId).toLowerCase(), index])
+  );
+  const fallbackRank = mediaDirectIds.length;
+  const rank = (value) => {
+    const key = serializedId(value).toLowerCase();
+    return mediaDirectRank.has(key) ? mediaDirectRank.get(key) : fallbackRank;
+  };
+
+  return chatIds.slice().sort((a, b) => rank(a) - rank(b));
+}
+
+function chooseWhatsAppRuntimeChatId(requestedChatId, runtimeChatId, { preferMediaChatId = false } = {}) {
+  const requested = serializedId(requestedChatId);
+  const runtime = serializedId(runtimeChatId);
+  if (!isSendableChatId(runtime)) return requested;
+  if (!requested || !isSendableChatId(requested)) return runtime;
+
+  if (isWhatsAppDirectChatId(requested) && isWhatsAppDirectChatId(runtime)) {
+    if (/@lid$/i.test(requested) && /@(c\.us|s\.whatsapp\.net)$/i.test(runtime)) {
+      return requested;
+    }
+
+    if (preferMediaChatId) {
+      return requested;
+    }
+
+    const orderedChatIds = preferWhatsAppDirectSendChatIds([runtime, requested]);
+    return orderedChatIds[0] || runtime;
+  }
+
+  return runtime;
+}
+
+function withWhatsAppPreferredChatId(options = {}, chatId = "") {
+  const preferredChatId = serializedId(chatId);
+  if (!isWhatsAppDirectChatId(preferredChatId)) return options;
+
+  return {
+    ...options,
+    extra: {
+      ...(options.extra || {}),
+      __gmPreferredChatId: preferredChatId,
+    },
+  };
+}
+
+async function warmUpWhatsAppChatForMediaSend(client, chatId) {
+  const page = client?.pupPage;
+  if (!page || page.isClosed?.()) {
+    return { warmed: false, reason: "browser page missing" };
+  }
+
+  try {
+    return await page.evaluate(async (targetChatId, settleDelayMs) => {
+      const serializedId = (value) => {
+        if (!value) return "";
+        if (typeof value === "string") return value;
+        if (typeof value._serialized === "string") return value._serialized;
+        if (typeof value.id === "string") return value.id;
+        if (value.id && typeof value.id._serialized === "string") return value.id._serialized;
+        if (value.user && value.server) return `${value.user}@${value.server}`;
+        if (value.id && value.id.user && value.id.server) return `${value.id.user}@${value.id.server}`;
+        if (typeof value.toString === "function") {
+          const text = value.toString();
+          if (/@(c\.us|g\.us|lid|broadcast|s\.whatsapp\.net|newsletter)$/i.test(text)) return text;
+        }
+        return "";
+      };
+      const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const id = serializedId(targetChatId);
+      if (!id) return { warmed: false, reason: "missing chat id" };
+
+      let wid = null;
+      try {
+        wid = window.Store?.WidFactory?.createWid?.(id);
+      } catch (_) {
+        wid = null;
+      }
+
+      if (wid && window.Store?.QueryExist) {
+        try {
+          await window.Store.QueryExist(wid);
+        } catch (_) {}
+      }
+
+      try {
+        await window.WWebJS?.enforceLidAndPnRetrieval?.(id);
+      } catch (_) {}
+
+      const chat = await window.WWebJS?.getChat?.(id, { getAsModel: false });
+      if (!chat) return { warmed: false, reason: "chat not found" };
+
+      try {
+        await window.Store?.Cmd?.openChatBottom?.({ chat });
+        await delay(Math.max(0, Number(settleDelayMs) || 0));
+      } catch (_) {}
+
+      if (wid && window.Store?.QueryExist) {
+        try {
+          await window.Store.QueryExist(wid);
+        } catch (_) {}
+      }
+
+      return {
+        warmed: true,
+        chatId: serializedId(chat.id),
+        requestedChatId: id,
+      };
+    }, chatId, WHATSAPP_SENDER_MEDIA_CHAT_WARMUP_DELAY_MS);
+  } catch (err) {
+    return { warmed: false, reason: err.message || "chat warmup failed" };
   }
 }
 
@@ -1522,42 +2752,801 @@ async function prepareWhatsAppSenderAttachments({ mediaPath, mediaPaths } = {}) 
 
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) throw new Error(`Media path is not a file: ${filePath}`);
+    if (stat.size <= 0) throw new Error(`Media file is empty: ${filePath}`);
 
-    const b64Data = fs.readFileSync(filePath, { encoding: "base64" });
     const mime = mimeTypes.lookup(filePath) || "application/octet-stream";
     const filename = path.basename(filePath);
-    const media = new WAMessageMedia(mime, b64Data, filename, stat.size);
+    const optimizedImage = optimizeWhatsAppSenderImage(filePath, { mime, filename, size: stat.size });
+    const mediaMime = optimizedImage?.mime || mime;
+    const mediaFilename = optimizedImage?.filename || filename;
+    const mediaSize = optimizedImage?.size || stat.size;
+    const b64Data = optimizedImage
+      ? optimizedImage.buffer.toString("base64")
+      : fs.readFileSync(filePath, { encoding: "base64" });
+    const media = new WAMessageMedia(mediaMime, b64Data, mediaFilename, mediaSize);
+    const sendAsDocument = shouldSendWhatsAppAttachmentAsDocument(mediaMime);
     attachments.push({
       media,
-      filename,
-      mime,
-      sendAsDocument: !/^(image|video|audio)\//i.test(mime),
+      filePath,
+      filename: mediaFilename,
+      originalFilename: filename,
+      mime: mediaMime,
+      originalMime: mime,
+      size: mediaSize,
+      originalSize: stat.size,
+      optimized: Boolean(optimizedImage),
+      sendAsDocument,
     });
-    log.info("WhatsApp sender attachment ready:", filename, mime);
+    if (optimizedImage) {
+      log.info(
+        `WhatsApp sender optimized image ${filename}: ${stat.size} -> ${mediaSize} bytes ` +
+        `(${optimizedImage.originalWidth}x${optimizedImage.originalHeight} -> ${optimizedImage.width}x${optimizedImage.height})`
+      );
+    }
+    log.info("WhatsApp sender attachment ready:", mediaFilename, mediaMime, sendAsDocument ? "document" : "inline");
   }
 
   return attachments;
 }
 
-async function sendPreparedWhatsAppMessage(client, chatId, messageText, attachments) {
+async function sendWhatsAppSenderAttachment(client, chatId, attachment, opts) {
+  const sendOnce = async (sendOpts = {}) => {
+    const { assumeSentWhenUnconfirmed, ...whatsAppSendOpts } = sendOpts;
+    const sent = await client.sendMessage(chatId, attachment.media, whatsAppSendOpts);
+    if (!sent) {
+      if (assumeSentWhenUnconfirmed) {
+        log.warn(`WhatsApp did not return a message model for ${attachment.filename}; treating inline media as sent to avoid duplicate retries.`);
+        return sent;
+      }
+      const err = new Error("WhatsApp did not confirm the media message was sent.");
+      err.code = "WHATSAPP_MEDIA_NOT_CONFIRMED";
+      throw err;
+    }
+    return sent;
+  };
+  const retryAsDocument = async (sourceErr) => {
+    if (attachment.sendAsDocument || opts?.sendMediaAsDocument) return null;
+    if (isWhatsAppLidChatTableError(sourceErr)) return null;
+    if (!isWhatsAppMediaSendError(sourceErr)) return null;
+
+    log.warn(
+      `WhatsApp inline media failed for ${attachment.filename}; retrying as a document:`,
+      sourceErr.message || sourceErr
+    );
+
+    const warmup = await warmUpWhatsAppChatForMediaSend(client, chatId);
+    if (!warmup.warmed) {
+      log.warn(`WhatsApp chat warmup before document fallback did not complete for ${chatId}:`, warmup.reason);
+    }
+
+    const documentOpts = {
+      ...opts,
+      sendMediaAsDocument: true,
+      waitUntilMsgSent: true,
+    };
+    delete documentOpts.assumeSentWhenUnconfirmed;
+
+    try {
+      await sendOnce(documentOpts);
+      return { captionSent: Boolean(documentOpts.caption), sentAsDocumentFallback: true };
+    } catch (documentErr) {
+      if (isWhatsAppLidChatTableError(documentErr)) {
+        if (documentErr && typeof documentErr === "object") {
+          documentErr.originalMessage = documentErr.originalMessage || sourceErr.message || String(sourceErr || "");
+        }
+        throw documentErr;
+      }
+
+      if (documentOpts.caption && isWhatsAppMediaSendError(documentErr)) {
+        log.warn(
+          `WhatsApp document fallback failed with caption for ${attachment.filename}; retrying the file without caption:`,
+          documentErr.message || documentErr
+        );
+        const noCaptionOpts = { ...documentOpts };
+        delete noCaptionOpts.caption;
+        await sendOnce(noCaptionOpts);
+        return { captionSent: false, sentAsDocumentFallback: true };
+      }
+
+      if (documentErr && typeof documentErr === "object") {
+        documentErr.originalMessage = documentErr.originalMessage || sourceErr.message || String(sourceErr || "");
+      }
+      throw documentErr;
+    }
+  };
+
+  try {
+    await sendOnce(opts);
+    return { captionSent: Boolean(opts?.caption) };
+  } catch (err) {
+    if (opts?.assumeSentWhenUnconfirmed && isWhatsAppInlineMediaConfirmationError(err)) {
+      log.warn(
+        `WhatsApp did not return a final confirmation for ${attachment.filename}; treating inline media as sent to avoid duplicate retries:`,
+        err.message || err
+      );
+      return { captionSent: Boolean(opts?.caption), assumedSent: true };
+    }
+
+    const documentFallback = await retryAsDocument(err);
+    if (documentFallback) return documentFallback;
+
+    if (opts?.caption && !opts?.assumeSentWhenUnconfirmed && isWhatsAppMediaSendError(err)) {
+      log.warn(
+        `WhatsApp media send failed for ${attachment.filename}; retrying without caption:`,
+        err.message || err
+      );
+      const noCaptionOpts = { ...opts };
+      delete noCaptionOpts.caption;
+      await sendOnce(noCaptionOpts);
+      return { captionSent: false };
+    }
+    throw err;
+  }
+}
+
+async function sendPreparedWhatsAppMessage(client, chatId, messageText, attachments, { forceChatPrep = false } = {}) {
   if (!chatId) throw new Error("Missing WhatsApp chat id");
 
+  if (!isSendableChatId(chatId)) {
+    const err = new Error(`Invalid WhatsApp chat ID: ${chatId}`);
+    err.code = "WHATSAPP_CHAT_NOT_FOUND";
+    throw err;
+  }
+
+  let deliveryChatId = chatId;
+  if (forceChatPrep || shouldPreflightWhatsAppChatBeforeSend(deliveryChatId, attachments)) {
+    try {
+      const chatLookup = await client.pupPage.evaluate(async (targetChatId) => {
+        const serializedId = (value) => {
+          if (!value) return "";
+          if (typeof value === "string") return value;
+          if (typeof value._serialized === "string") return value._serialized;
+          if (typeof value.id === "string") return value.id;
+          if (value.id && typeof value.id._serialized === "string") return value.id._serialized;
+          if (value.user && value.server) return `${value.user}@${value.server}`;
+          if (value.id && value.id.user && value.id.server) return `${value.id.user}@${value.id.server}`;
+          if (typeof value.toString === "function") {
+            const text = value.toString();
+            if (/@(c\.us|g\.us|lid|broadcast|s\.whatsapp\.net|newsletter)$/i.test(text)) return text;
+          }
+          return "";
+        };
+        const chat = await window.WWebJS.getChat(targetChatId, { getAsModel: false });
+        return { found: Boolean(chat), chatId: serializedId(chat?.id) };
+      }, chatId);
+      if (!chatLookup?.found) {
+        const err = new Error(`WhatsApp could not open chat id: ${chatId}`);
+        err.code = "WHATSAPP_CHAT_NOT_FOUND";
+        throw err;
+      }
+      deliveryChatId = chooseWhatsAppRuntimeChatId(deliveryChatId, chatLookup.chatId, {
+        preferMediaChatId: attachments.length > 0,
+      });
+      if (deliveryChatId !== chatId) {
+        log.info(`WhatsApp resolved ${chatId} to runtime chat id ${deliveryChatId}`);
+      }
+    } catch (err) {
+      if (isRecoverableWhatsAppSenderRuntimeError(err)) throw err;
+      if (isWhatsAppLidChatTableError(err)) throw err;
+      if (err?.code === "WHATSAPP_CHAT_NOT_FOUND") throw err;
+      const wrapped = new Error(`WhatsApp could not open chat id: ${chatId}`);
+      wrapped.code = "WHATSAPP_CHAT_NOT_FOUND";
+      wrapped.originalMessage = err?.message || String(err || "");
+      throw wrapped;
+    }
+  }
+
   if (attachments.length) {
+    if (forceChatPrep || shouldWarmUpWhatsAppChatForMediaSend(deliveryChatId, attachments)) {
+      const warmup = await warmUpWhatsAppChatForMediaSend(client, deliveryChatId);
+      if (warmup.warmed) {
+        const warmedChatId = chooseWhatsAppRuntimeChatId(deliveryChatId, warmup.chatId, {
+          preferMediaChatId: true,
+        });
+        if (warmedChatId !== deliveryChatId) {
+          log.info(`WhatsApp media send target switched from ${deliveryChatId} to warmed chat id ${warmedChatId}`);
+          deliveryChatId = warmedChatId;
+        }
+        log.info(`WhatsApp media chat warmed for ${chatId}${warmup.chatId && warmup.chatId !== chatId ? ` via ${warmup.chatId}` : ""}`);
+      } else {
+        log.warn(`WhatsApp media chat warmup did not complete for ${deliveryChatId}:`, warmup.reason);
+      }
+    }
+
+    let messageSentAsCaption = false;
     for (let mediaIndex = 0; mediaIndex < attachments.length; mediaIndex++) {
       const attachment = attachments[mediaIndex];
-      const opts = {};
+      const sendsInlineMedia = isWhatsAppInlineMediaAttachment(attachment);
+      const opts = {
+        waitUntilMsgSent: !sendsInlineMedia,
+        linkPreview: false,
+        sendSeen: false,
+      };
+      if (sendsInlineMedia) opts.assumeSentWhenUnconfirmed = true;
       if (mediaIndex === 0 && messageText) opts.caption = messageText;
       if (attachment.sendAsDocument) opts.sendMediaAsDocument = true;
-      await client.sendMessage(chatId, attachment.media, opts);
+      const result = await sendWhatsAppSenderAttachment(
+        client,
+        deliveryChatId,
+        attachment,
+        withWhatsAppPreferredChatId(opts, deliveryChatId)
+      );
+      if (mediaIndex === 0 && messageText && result?.captionSent) {
+        messageSentAsCaption = true;
+      }
       if (mediaIndex < attachments.length - 1) {
         await new Promise((resolve) => setTimeout(resolve, 750));
       }
     }
-    return;
+    if (messageText && !messageSentAsCaption) {
+      await client.sendMessage(
+        deliveryChatId,
+        messageText,
+        withWhatsAppPreferredChatId({ waitUntilMsgSent: true, linkPreview: false, sendSeen: false }, deliveryChatId)
+      );
+    }
+    return deliveryChatId;
   }
 
   if (!messageText) throw new Error("Empty message");
-  await client.sendMessage(chatId, messageText);
+  await client.sendMessage(
+    deliveryChatId,
+    messageText,
+    withWhatsAppPreferredChatId({ waitUntilMsgSent: true, linkPreview: false, sendSeen: false }, deliveryChatId)
+  );
+  return deliveryChatId;
+}
+
+function whatsAppUiFallbackFilePaths(attachments = []) {
+  return attachments
+    .map((attachment) => String(attachment?.filePath || "").trim())
+    .filter((filePath, index, values) => filePath && values.indexOf(filePath) === index && fs.existsSync(filePath));
+}
+
+async function focusWhatsAppUiComposer(page) {
+  return await page.evaluate(() => {
+    const isVisible = (element) => {
+      if (!element) return false;
+      const style = window.getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      return style.visibility !== "hidden" && style.display !== "none" && rect.width > 20 && rect.height > 10;
+    };
+    const isLikelyComposer = (element) => {
+      const rect = element.getBoundingClientRect();
+      const label = [
+        element.getAttribute("aria-label"),
+        element.getAttribute("title"),
+        element.getAttribute("data-testid"),
+        element.getAttribute("data-tab"),
+      ].join(" ");
+      return rect.top > window.innerHeight * 0.45 || /message|caption|compose|type/i.test(label);
+    };
+    const editors = Array.from(document.querySelectorAll('[contenteditable="true"]'))
+      .filter(isVisible)
+      .sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
+    const editor = editors.find(isLikelyComposer) || null;
+    if (!editor) return false;
+    editor.focus();
+    return true;
+  });
+}
+
+async function insertWhatsAppUiComposerText(page, text) {
+  const messageText = String(text || "");
+  if (!messageText) return;
+
+  const inserted = await page.evaluate((value) => {
+    const isVisible = (element) => {
+      if (!element) return false;
+      const style = window.getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      return style.visibility !== "hidden" && style.display !== "none" && rect.width > 20 && rect.height > 10;
+    };
+    const isLikelyComposer = (element) => {
+      const rect = element.getBoundingClientRect();
+      const label = [
+        element.getAttribute("aria-label"),
+        element.getAttribute("title"),
+        element.getAttribute("data-testid"),
+        element.getAttribute("data-tab"),
+      ].join(" ");
+      return rect.top > window.innerHeight * 0.45 || /message|caption|compose|type/i.test(label);
+    };
+    const editors = Array.from(document.querySelectorAll('[contenteditable="true"]'))
+      .filter(isVisible)
+      .sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
+    const editor = editors.find(isLikelyComposer) || null;
+    if (!editor) return false;
+
+    editor.focus();
+    const selection = window.getSelection();
+    if (selection) {
+      const range = document.createRange();
+      range.selectNodeContents(editor);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+
+    document.execCommand("delete", false);
+    const ok = document.execCommand("insertText", false, value);
+    editor.dispatchEvent(new InputEvent("input", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertText",
+      data: value,
+    }));
+    return ok;
+  }, messageText);
+
+  if (!inserted) {
+    const focused = await focusWhatsAppUiComposer(page);
+    if (!focused) throw new Error("Could not focus WhatsApp message composer.");
+    await page.keyboard.down("Control");
+    await page.keyboard.press("KeyA");
+    await page.keyboard.up("Control");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type(messageText, { delay: 1 });
+  }
+}
+
+function isWhatsAppUiFallbackNavigationInterruption(err) {
+  const message = String(err?.message || err || "");
+  return /net::ERR_ABORTED|Navigation timeout|Navigating frame was detached|Execution context was destroyed|Cannot find context|detached Frame/i
+    .test(message);
+}
+
+async function openWhatsAppUiFallbackChat(page, targetUrl) {
+  const url = String(targetUrl || "");
+  if (!url) throw new Error("Missing WhatsApp chat URL.");
+
+  try {
+    await page.evaluate((nextUrl) => {
+      if (window.location.href !== nextUrl) {
+        window.location.assign(nextUrl);
+      }
+    }, url);
+    return;
+  } catch (err) {
+    if (isWhatsAppUiFallbackNavigationInterruption(err)) {
+      log.info("WhatsApp UI fallback navigation continued after SPA transition:", err.message || err);
+      return;
+    }
+    log.warn("WhatsApp UI fallback location assignment failed; retrying with page navigation:", err.message || err);
+  }
+
+  try {
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 15000 });
+  } catch (err) {
+    if (isWhatsAppUiFallbackNavigationInterruption(err)) {
+      log.info("WhatsApp UI fallback page navigation continued after expected interruption:", err.message || err);
+      return;
+    }
+    throw err;
+  }
+}
+
+async function clickWhatsAppUiButtonByIcon(page, iconNames = []) {
+  return await page.evaluate((names) => {
+    const isVisible = (element) => {
+      if (!element) return false;
+      const style = window.getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      return style.visibility !== "hidden" && style.display !== "none" && rect.width > 0 && rect.height > 0;
+    };
+    const iconSelector = names
+      .map((name) => `span[data-icon="${String(name).replace(/"/g, '\\"')}"]`)
+      .join(",");
+    const icons = iconSelector ? Array.from(document.querySelectorAll(iconSelector)) : [];
+    for (const icon of icons) {
+      const button = icon.closest('button,[role="button"],div[tabindex],span[tabindex]') || icon;
+      if (isVisible(button)) {
+        button.click();
+        return true;
+      }
+    }
+    return false;
+  }, iconNames);
+}
+
+async function clickWhatsAppUiSendButton(page) {
+  const clickedByIcon = await clickWhatsAppUiButtonByIcon(page, [
+    "send",
+    "wds-ic-send-filled",
+    "send-light",
+  ]);
+  if (clickedByIcon) return true;
+
+  return await page.evaluate(() => {
+    const isVisible = (element) => {
+      if (!element) return false;
+      const style = window.getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      return style.visibility !== "hidden" && style.display !== "none" && rect.width > 0 && rect.height > 0;
+    };
+    const buttons = Array.from(document.querySelectorAll('button,[role="button"]')).filter(isVisible);
+    const sendButton = buttons.find((button) => /send/i.test(button.getAttribute("aria-label") || button.title || ""));
+    if (!sendButton) return false;
+    sendButton.click();
+    return true;
+  });
+}
+
+async function waitForWhatsAppUiChat(page) {
+  await page.waitForFunction(() => {
+    const bodyText = document.body?.innerText || "";
+    if (/phone number shared via url is invalid|invalid phone number/i.test(bodyText)) return true;
+
+    const isVisible = (element) => {
+      if (!element) return false;
+      const style = window.getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      return style.visibility !== "hidden" && style.display !== "none" && rect.width > 20 && rect.height > 10;
+    };
+    const isLikelyComposer = (element) => {
+      const rect = element.getBoundingClientRect();
+      const label = [
+        element.getAttribute("aria-label"),
+        element.getAttribute("title"),
+        element.getAttribute("data-testid"),
+        element.getAttribute("data-tab"),
+      ].join(" ");
+      return rect.top > window.innerHeight * 0.45 || /message|caption|compose|type/i.test(label);
+    };
+    return Array.from(document.querySelectorAll('[contenteditable="true"]')).some((element) =>
+      isVisible(element) && isLikelyComposer(element)
+    ) ||
+      Boolean(document.querySelector('span[data-icon="send"],span[data-icon="wds-ic-send-filled"]'));
+  }, { timeout: WHATSAPP_UI_FALLBACK_CHAT_TIMEOUT_MS });
+
+  const invalid = await page.evaluate(() => /phone number shared via url is invalid|invalid phone number/i
+    .test(document.body?.innerText || ""));
+  if (invalid) {
+    const err = new Error("WhatsApp Web says this phone number is invalid.");
+    err.code = "WHATSAPP_UI_FALLBACK_INVALID_PHONE";
+    throw err;
+  }
+}
+
+async function uploadWhatsAppUiAttachments(page, filePaths = []) {
+  if (!filePaths.length) return;
+
+  let fileInput = await page.$('input[type="file"]');
+  if (!fileInput) {
+    const clickedAttach = await clickWhatsAppUiButtonByIcon(page, [
+      "attach-menu-plus",
+      "plus",
+      "clip",
+      "attach",
+    ]);
+    if (!clickedAttach) throw new Error("Could not open WhatsApp attachment picker.");
+    fileInput = await page.waitForSelector('input[type="file"]', { timeout: 15000 });
+  }
+
+  await fileInput.uploadFile(...filePaths);
+  await page.waitForFunction(() => {
+    const hasSend = Boolean(document.querySelector('span[data-icon="send"],span[data-icon="wds-ic-send-filled"]'));
+    const hasPreview = Boolean(document.querySelector('[data-animate-modal-popup="true"], [role="dialog"]'));
+    return hasSend || hasPreview;
+  }, { timeout: 30000 });
+}
+
+async function sendWhatsAppViaUiFallback(client, { phone, messageText, attachments = [] } = {}) {
+  const cleanPhone = normalizePhone(phone);
+  if (!cleanPhone || cleanPhone.length < 7) {
+    throw new Error("UI fallback needs a valid phone number.");
+  }
+
+  const page = client?.pupPage;
+  if (!page || page.isClosed?.()) {
+    throw new Error("WhatsApp browser is not open.");
+  }
+
+  const filePaths = whatsAppUiFallbackFilePaths(attachments);
+  if (attachments.length && !filePaths.length) {
+    throw new Error("UI fallback could not access the selected media files.");
+  }
+
+  const openUrl = new URL("https://web.whatsapp.com/send");
+  openUrl.searchParams.set("phone", cleanPhone);
+  openUrl.searchParams.set("app_absent", "0");
+
+  log.info(`WhatsApp UI fallback opening chat for ${cleanPhone}`);
+  await openWhatsAppUiFallbackChat(page, openUrl.toString());
+  await waitForWhatsAppUiChat(page);
+
+  if (filePaths.length) {
+    await uploadWhatsAppUiAttachments(page, filePaths);
+  }
+
+  if (messageText) {
+    const focused = await focusWhatsAppUiComposer(page);
+    if (!focused) throw new Error("Could not focus WhatsApp message composer.");
+    await insertWhatsAppUiComposerText(page, messageText);
+  }
+
+  if (!await clickWhatsAppUiSendButton(page)) {
+    throw new Error("Could not click WhatsApp Web send button.");
+  }
+
+  await delayMs(WHATSAPP_UI_FALLBACK_SEND_SETTLE_MS);
+  log.info(`WhatsApp UI fallback sent to ${cleanPhone}`);
+  return `${cleanPhone}@c.us`;
+}
+
+function isWhatsAppDirectChatId(chatId) {
+  return /@(c\.us|lid|s\.whatsapp\.net)$/i.test(String(chatId || ""));
+}
+
+function uniqueWhatsAppChatIds(values = []) {
+  const ids = [];
+  const seen = new Set();
+  const add = (value) => {
+    if (Array.isArray(value)) {
+      value.forEach(add);
+      return;
+    }
+    const id = serializedId(value);
+    if (!id) return;
+    const key = id.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    ids.push(id);
+  };
+
+  add(values);
+  return ids;
+}
+
+function phoneFromWhatsAppPhoneChatId(chatId) {
+  const id = serializedId(chatId);
+  if (!/@(c\.us|s\.whatsapp\.net)$/i.test(id)) return "";
+  return normalizePhone(id.split("@")[0]);
+}
+
+async function resolveWhatsAppDirectChatIdAliases(senderClient, chatIds = []) {
+  const initialChatIds = uniqueWhatsAppChatIds(chatIds).filter(isWhatsAppDirectChatId);
+  if (!initialChatIds.length) return [];
+
+  const clientPairIds = [];
+  if (typeof senderClient?.getContactLidAndPhone === "function") {
+    try {
+      const pairs = await senderClient.getContactLidAndPhone(initialChatIds);
+      for (const pair of Array.isArray(pairs) ? pairs : []) {
+        clientPairIds.push(serializedId(pair?.lid));
+        clientPairIds.push(serializedId(pair?.pn));
+      }
+    } catch (err) {
+      log.warn("Could not read WhatsApp LID/phone pairs:", err.message || err);
+    }
+  }
+
+  const page = senderClient?.pupPage;
+  if (!page || page.isClosed?.()) {
+    return preferWhatsAppDirectSendChatIds(
+      uniqueWhatsAppChatIds([clientPairIds, initialChatIds]).filter(isWhatsAppDirectChatId)
+    );
+  }
+
+  try {
+    const lookupChatIds = uniqueWhatsAppChatIds([initialChatIds, clientPairIds]).filter(isWhatsAppDirectChatId);
+    const aliases = await page.evaluate(async (inputChatIds) => {
+      const serializedId = (value) => {
+        if (!value) return "";
+        if (typeof value === "string") return value;
+        if (typeof value._serialized === "string") return value._serialized;
+        if (typeof value.id === "string") return value.id;
+        if (value.id && typeof value.id._serialized === "string") return value.id._serialized;
+        if (value.user && value.server) return `${value.user}@${value.server}`;
+        if (value.id && value.id.user && value.id.server) return `${value.id.user}@${value.id.server}`;
+        if (typeof value.toString === "function") {
+          const text = value.toString();
+          if (/@(c\.us|g\.us|lid|broadcast|s\.whatsapp\.net|newsletter)$/i.test(text)) return text;
+        }
+        return "";
+      };
+
+      const ids = [];
+      const seen = new Set();
+      const add = (value) => {
+        const id = serializedId(value);
+        if (!id || !/@(c\.us|lid|s\.whatsapp\.net)$/i.test(id)) return;
+        const key = id.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        ids.push(id);
+
+        if (/@(c\.us|s\.whatsapp\.net)$/i.test(id)) {
+          const phone = id.split("@")[0].replace(/\D/g, "");
+          if (phone.length >= 7) {
+            add(`${phone}@c.us`);
+            add(`${phone}@s.whatsapp.net`);
+          }
+        }
+      };
+      const addKnownDirectIds = (entry, depth = 0, seenObjects = new WeakSet()) => {
+        const id = serializedId(entry);
+        if (id) add(id);
+        if (!entry || typeof entry !== "object" || depth > 3 || seenObjects.has(entry)) return;
+        seenObjects.add(entry);
+
+        if (Array.isArray(entry)) {
+          entry.forEach((item) => addKnownDirectIds(item, depth + 1, seenObjects));
+        } else if (entry instanceof Set) {
+          Array.from(entry.values()).forEach((item) => addKnownDirectIds(item, depth + 1, seenObjects));
+        } else if (entry instanceof Map) {
+          Array.from(entry.values()).forEach((item) => addKnownDirectIds(item, depth + 1, seenObjects));
+        } else {
+          let serialized = {};
+          try {
+            serialized = typeof entry.serialize === "function" ? (entry.serialize() || {}) : {};
+          } catch (_) {
+            serialized = {};
+          }
+          const keys = [
+            "_serialized",
+            "serialized",
+            "wid",
+            "id",
+            "lid",
+            "phone",
+            "pn",
+            "jid",
+            "contact",
+            "contactId",
+            "phoneNumber",
+            "number",
+            "userid",
+            "chat",
+            "chatId",
+            "userWid",
+          ];
+          for (const key of keys) {
+            addKnownDirectIds(entry[key], depth + 1, seenObjects);
+            addKnownDirectIds(serialized[key], depth + 1, seenObjects);
+          }
+        }
+
+        seenObjects.delete(entry);
+      };
+
+      const widFor = (value) => {
+        const id = serializedId(value);
+        if (!id) return null;
+        try {
+          return window.Store?.WidFactory?.createWid(id) || value;
+        } catch (_) {
+          return value && typeof value === "object" ? value : null;
+        }
+      };
+      const addQueryExistAliases = async (wid) => {
+        if (!wid || !window.Store?.QueryExist) return;
+        try {
+          const result = await window.Store.QueryExist(wid);
+          addKnownDirectIds(result);
+        } catch (_) {}
+      };
+
+      const addLidAndPhone = async (value) => {
+        add(value);
+        const wid = widFor(value);
+        if (!wid) return;
+
+        await addQueryExistAliases(wid);
+
+        try {
+          const pair = await window.WWebJS?.enforceLidAndPnRetrieval?.(serializedId(wid));
+          add(pair?.lid);
+          add(pair?.phone);
+        } catch (_) {}
+
+        try {
+          const id = serializedId(wid).toLowerCase();
+          if (id.endsWith("@lid")) {
+            add(window.Store?.LidUtils?.getPhoneNumber?.(wid));
+          } else {
+            add(window.Store?.LidUtils?.getCurrentLid?.(wid));
+          }
+        } catch (_) {}
+
+        await addQueryExistAliases(wid);
+      };
+
+      const modelsArray = (collection) => {
+        try {
+          if (Array.isArray(collection)) return collection;
+          if (collection instanceof Set) return Array.from(collection.values());
+          if (collection instanceof Map) return Array.from(collection.values());
+          if (typeof collection?.getModelsArray === "function") return collection.getModelsArray() || [];
+          if (Array.isArray(collection?._models)) return collection._models;
+          if (Array.isArray(collection?.models)) return collection.models;
+          if (collection?._models && typeof collection._models === "object") return Object.values(collection._models).filter(Boolean);
+          if (collection?.models && typeof collection.models === "object") return Object.values(collection.models).filter(Boolean);
+        } catch (_) {}
+        return [];
+      };
+
+      const serializedObject = (value) => {
+        if (!value || typeof value !== "object") return {};
+        try {
+          return typeof value.serialize === "function" ? (value.serialize() || {}) : {};
+        } catch (_) {
+          return {};
+        }
+      };
+
+      for (const chatId of inputChatIds || []) {
+        await addLidAndPhone(chatId);
+      }
+
+      try {
+        for (const chat of modelsArray(window.Store?.Chat)) {
+          const serialized = serializedObject(chat);
+          const contact = chat?.contact || chat?.__x_contact || null;
+          const candidateValues = [
+            chat?.id,
+            serialized.id,
+            contact?.id,
+            contact?.phoneNumber,
+            contact?.number,
+            contact?.userid,
+            contact?.phone,
+            serialized.contact?.id,
+            serialized.contact?.phoneNumber,
+            serialized.contact?.number,
+            serialized.contact?.userid,
+            serialized.contact?.phone,
+          ];
+          const matchesKnownId = candidateValues.some((value) => {
+            const id = serializedId(value);
+            return id && seen.has(id.toLowerCase());
+          });
+          if (!matchesKnownId) continue;
+
+          for (const value of candidateValues) {
+            await addLidAndPhone(value);
+          }
+        }
+      } catch (_) {}
+
+      return ids;
+    }, lookupChatIds);
+
+    return preferWhatsAppDirectSendChatIds(
+      uniqueWhatsAppChatIds([aliases, clientPairIds, initialChatIds]).filter(isWhatsAppDirectChatId)
+    );
+  } catch (err) {
+    log.warn("Could not resolve WhatsApp direct chat aliases:", err.message);
+    return preferWhatsAppDirectSendChatIds(
+      uniqueWhatsAppChatIds([clientPairIds, initialChatIds]).filter(isWhatsAppDirectChatId)
+    );
+  }
+}
+
+async function resolveWhatsAppNumberChatId(senderClient, phone, { fastMediaPath = false } = {}) {
+  const cleanPhone = normalizePhone(phone);
+  if (!cleanPhone || cleanPhone.length < 7) {
+    return { deliverable: false, chatId: "", status: "Invalid Number" };
+  }
+
+  const numberId = await senderClient.getNumberId(cleanPhone);
+  const resolvedChatId = serializedId(numberId);
+  if (!numberId) {
+    return { deliverable: false, chatId: "", status: "Not on WhatsApp" };
+  }
+
+  if (!resolvedChatId || !isWhatsAppDirectChatId(resolvedChatId) || !isSendableChatId(resolvedChatId)) {
+    return { deliverable: false, chatId: "", status: "Invalid WhatsApp chat ID" };
+  }
+
+  const baseChatIds = buildWhatsAppDirectChatIdCandidates({
+    phone: cleanPhone,
+    resolvedChatId,
+  });
+  const chatIds = fastMediaPath
+    ? baseChatIds
+    : await resolveWhatsAppDirectChatIdAliases(senderClient, baseChatIds);
+
+  return { deliverable: true, chatId: chatIds[0] || resolvedChatId, chatIds };
 }
 
 const EMPTY_WHATSAPP_CHAT_COUNTS = Object.freeze({ all: 0, direct: 0, group: 0, list: 0, other: 0 });
@@ -1581,12 +3570,31 @@ function countWhatsAppChatRows(rows = []) {
 }
 
 function friendlyWhatsAppError(err, fallback = "Could not load previous chats.") {
+  const networkMessage = describeWhatsAppWebNetworkError(err);
+  if (networkMessage) return networkMessage;
+
   const raw = String(err?.message || err || "").trim();
   if (!raw || raw === "[object Object]" || raw.length <= 2) return fallback;
+  if (/browser is already running for .*wwebjs_auth|Use a different `?userDataDir`?/i.test(raw)) {
+    return "WhatsApp sender is already open in another Chrome window. Close the WhatsApp sender browser window or restart the app, then try again.";
+  }
   if (/detached Frame|Execution context was destroyed|Cannot find context/i.test(raw)) {
     return "WhatsApp Web refreshed while chats were loading. Please wait a few seconds and try again.";
   }
   return raw;
+}
+
+function friendlyTrialUsageError(err, fallback = "Could not verify app usage.") {
+  if (isTrialLimitError(err)) return err.message || "WhatsApp free trial limit reached.";
+
+  const raw = String(err?.message || err || "").trim();
+  if (/missing or invalid authentication|unauthenticated|invalid authentication|auth token/i.test(raw)) {
+    return "Your app login expired. Please sign out, sign in again, then retry WhatsApp sending.";
+  }
+  if (/fetch failed|network|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET/i.test(raw)) {
+    return "Could not verify WhatsApp usage because the account service is unreachable. Check the internet connection and retry.";
+  }
+  return raw || fallback;
 }
 
 function isTransientWhatsAppFrameError(err) {
@@ -1602,11 +3610,34 @@ async function readWhatsAppChatsFromStore(client, maxRows) {
   const page = client?.pupPage;
   if (!page || page.isClosed?.()) throw new Error("WhatsApp browser is not open.");
 
+  await exposeWhatsAppSenderStore(client);
+
   await page.waitForFunction(() => {
-    return Boolean(window.Store?.Chat && typeof window.Store.Chat.getModelsArray === "function");
+    const hasStoreChats = Boolean(window.Store?.Chat && typeof window.Store.Chat.getModelsArray === "function");
+    if (hasStoreChats) return true;
+    try {
+      return Boolean(
+        typeof window.require === "function" &&
+        window.require("WAWebCollections")?.Chat?.getModelsArray
+      );
+    } catch (_) {
+      return false;
+    }
   }, { timeout: 30000 });
 
   return await page.evaluate((rowLimit) => {
+    if (!window.Store?.Chat?.getModelsArray && typeof window.require === "function") {
+      try {
+        const collections = window.require("WAWebCollections");
+        window.Store = window.Store || {};
+        window.Store.Chat = window.Store.Chat || collections?.Chat;
+        window.Store.Contact = window.Store.Contact || collections?.Contact;
+        window.Store.Label = window.Store.Label || collections?.Label;
+        window.Store.WidFactory = window.Store.WidFactory || window.require("WAWebWidFactory");
+        window.Store.LidUtils = window.Store.LidUtils || window.require("WAWebApiContact");
+      } catch (_) {}
+    }
+
     const text = (value) => {
       if (value === null || value === undefined) return "";
       if (typeof value === "string") return value.trim();
@@ -1626,14 +3657,87 @@ async function readWhatsAppChatsFromStore(client, maxRows) {
       if (!value) return "";
       if (typeof value === "string") return value;
       if (typeof value._serialized === "string") return value._serialized;
+      if (typeof value.id === "string") return value.id;
+      if (value.id && typeof value.id._serialized === "string") return value.id._serialized;
       if (value.user && value.server) return `${value.user}@${value.server}`;
+      if (value.id && value.id.user && value.id.server) return `${value.id.user}@${value.id.server}`;
+      if (typeof value.toString === "function") {
+        const text = value.toString();
+        if (/@(c\.us|g\.us|lid|broadcast|s\.whatsapp\.net|newsletter)$/i.test(text)) return text;
+      }
       return "";
     };
 
     const normalizePhone = (value) => String(value || "").replace(/\D/g, "");
     const phoneFromChatId = (chatId) => {
       const id = serializedId(chatId);
-      return /@(c\.us|lid)$/.test(id) ? normalizePhone(id.split("@")[0]) : "";
+      return /@(c\.us|s\.whatsapp\.net)$/i.test(id) ? normalizePhone(id.split("@")[0]) : "";
+    };
+    const isDirectChatId = (chatId) => /@(c\.us|lid|s\.whatsapp\.net)$/i.test(serializedId(chatId));
+
+    const directChatIdAliases = (...values) => {
+      const ids = [];
+      const seen = new Set();
+      const add = (value) => {
+        const id = serializedId(value);
+        if (!id || !isDirectChatId(id)) return;
+        const key = id.toLowerCase();
+        if (seen.has(key)) return;
+        seen.add(key);
+        ids.push(id);
+
+        if (/@(c\.us|s\.whatsapp\.net)$/i.test(id)) {
+          const phone = normalizePhone(id.split("@")[0]);
+          if (phone.length >= 7) {
+            add(`${phone}@c.us`);
+            add(`${phone}@s.whatsapp.net`);
+          }
+        }
+      };
+
+      const widFor = (value) => {
+        const id = serializedId(value);
+        if (!id) return null;
+        try {
+          return window.Store?.WidFactory?.createWid(id) || value;
+        } catch (_) {
+          return value && typeof value === "object" ? value : null;
+        }
+      };
+
+      const addLidAndPhone = (value) => {
+        add(value);
+        const wid = widFor(value);
+        if (!wid) return;
+        try {
+          const id = serializedId(wid).toLowerCase();
+          if (id.endsWith("@lid")) {
+            add(window.Store?.LidUtils?.getPhoneNumber?.(wid));
+          } else {
+            add(window.Store?.LidUtils?.getCurrentLid?.(wid));
+          }
+        } catch (_) {}
+      };
+
+      values.flat(Infinity).forEach(addLidAndPhone);
+      return ids.sort((a, b) => {
+        const rank = (chatId) => {
+          const id = serializedId(chatId).toLowerCase();
+          if (/@c\.us$/.test(id)) return 0;
+          if (/@s\.whatsapp\.net$/.test(id)) return 1;
+          if (/@lid$/.test(id)) return 2;
+          return 3;
+        };
+        return rank(a) - rank(b);
+      });
+    };
+
+    const phoneFromChatIds = (...values) => {
+      for (const chatId of directChatIdAliases(...values)) {
+        const phone = phoneFromChatId(chatId);
+        if (phone) return phone;
+      }
+      return "";
     };
 
     const number = (value) => {
@@ -1644,9 +3748,13 @@ async function readWhatsAppChatsFromStore(client, maxRows) {
     const modelsArray = (collection) => {
       try {
         if (Array.isArray(collection)) return collection;
+        if (collection instanceof Set) return Array.from(collection.values());
+        if (collection instanceof Map) return Array.from(collection.values());
         if (typeof collection?.getModelsArray === "function") return collection.getModelsArray() || [];
         if (Array.isArray(collection?._models)) return collection._models;
         if (Array.isArray(collection?.models)) return collection.models;
+        if (collection?._models && typeof collection._models === "object") return Object.values(collection._models).filter(Boolean);
+        if (collection?.models && typeof collection.models === "object") return Object.values(collection.models).filter(Boolean);
       } catch (_) {}
       return [];
     };
@@ -1664,13 +3772,13 @@ async function readWhatsAppChatsFromStore(client, maxRows) {
     };
 
     const getContactPhone = (contact, id) => {
-      if (!contact) return phoneFromChatId(id);
+      if (!contact) return phoneFromChatIds(id);
       return normalizePhone(
         contact.number ||
         contact.userid ||
-        serializedId(contact.phoneNumber).split("@")[0] ||
-        phoneFromChatId(contact.id) ||
-        phoneFromChatId(id)
+        contact.phone ||
+        phoneFromChatId(contact.phoneNumber) ||
+        phoneFromChatIds(contact.id, contact.phoneNumber, contact.number, contact.userid, contact.phone, id)
       );
     };
 
@@ -1692,7 +3800,7 @@ async function readWhatsAppChatsFromStore(client, maxRows) {
 
     const looksLikeChatId = (value) => {
       const id = serializedId(value).toLowerCase();
-      return Boolean(id && id !== "status@broadcast" && /@(c\.us|g\.us|lid|broadcast)$/.test(id));
+      return Boolean(id && id !== "status@broadcast" && /@(c\.us|g\.us|lid|broadcast|s\.whatsapp\.net)$/.test(id));
     };
 
     const chatIdsFromValue = (value, depth = 0, seen = new WeakSet()) => {
@@ -1720,6 +3828,8 @@ async function readWhatsAppChatsFromStore(client, maxRows) {
         } else {
           const serialized = depth < 2 ? serializedObject(value) : {};
           const preferredKeys = [
+            "id",
+            "ids",
             "chatId",
             "chatIds",
             "chatWid",
@@ -1762,12 +3872,30 @@ async function readWhatsAppChatsFromStore(client, maxRows) {
       model?.label,
       model?.listName,
       model?.filterName,
+      model?.text,
+      model?.caption,
+      model?.attributes?.name,
+      model?.attributes?.displayName,
+      model?.attributes?.title,
+      model?.attributes?.label,
+      model?.attributes?.listName,
+      model?.attributes?.filterName,
+      model?.attributes?.text,
       serialized.name,
       serialized.displayName,
       serialized.title,
       serialized.label,
       serialized.listName,
-      serialized.filterName
+      serialized.filterName,
+      serialized.text,
+      serialized.caption,
+      serialized.attributes?.name,
+      serialized.attributes?.displayName,
+      serialized.attributes?.title,
+      serialized.attributes?.label,
+      serialized.attributes?.listName,
+      serialized.attributes?.filterName,
+      serialized.attributes?.text
     );
 
     const isBuiltinChatFilterName = (name) => /^(all|chats?|unread|read|groups?|archived)$/i.test(String(name || "").trim());
@@ -1849,20 +3977,55 @@ async function readWhatsAppChatsFromStore(client, maxRows) {
         const name = listNameFromModel(model, serialized);
         if (!name || isBuiltinChatFilterName(name)) return;
 
-        const ids = new Set([
-          ...chatIdsFromValue(model?.chatIds),
-          ...chatIdsFromValue(model?.chatWidList),
-          ...chatIdsFromValue(model?.chatWids),
-          ...chatIdsFromValue(model?.conversationIds),
-          ...chatIdsFromValue(model?.members),
-          ...chatIdsFromValue(model?.participants),
-          ...chatIdsFromValue(serialized.chatIds),
-          ...chatIdsFromValue(serialized.chatWidList),
-          ...chatIdsFromValue(serialized.chatWids),
-          ...chatIdsFromValue(serialized.conversationIds),
-          ...chatIdsFromValue(serialized.members),
-          ...chatIdsFromValue(serialized.participants),
-        ]);
+        const ids = new Set();
+        const addIds = (value) => {
+          for (const chatId of chatIdsFromValue(value)) ids.add(chatId);
+        };
+
+        const sources = [model, serialized, model?.attributes, serialized.attributes].filter(Boolean);
+        const idKeys = [
+          "id",
+          "ids",
+          "chatId",
+          "chatIds",
+          "chatWid",
+          "chatWidList",
+          "chatWidSet",
+          "chatWids",
+          "chats",
+          "chatList",
+          "chatModels",
+          "conversationId",
+          "conversationIds",
+          "conversations",
+          "items",
+          "labelItems",
+          "labelItemCollection",
+          "members",
+          "participants",
+          "selectedChats",
+        ];
+
+        for (const source of sources) {
+          idKeys.forEach((key) => addIds(source?.[key]));
+        }
+
+        const itemCollections = [
+          model?.itemCollection,
+          model?.items,
+          model?.labelItemCollection,
+          model?.members,
+          model?.participants,
+          serialized.itemCollection,
+          serialized.items,
+          serialized.labelItemCollection,
+          serialized.members,
+          serialized.participants,
+        ];
+
+        for (const collection of itemCollections) {
+          modelsArray(collection).forEach(addIds);
+        }
 
         if (!ids.size) {
           for (const chatId of chatIdsFromValue(model)) ids.add(chatId);
@@ -1923,10 +4086,27 @@ async function readWhatsAppChatsFromStore(client, maxRows) {
           ? "group"
           : isBroadcast
             ? (lowerId === "status@broadcast" ? "other" : "list")
-            : /@(c\.us|lid)$/.test(lowerId)
+            : /@(c\.us|lid|s\.whatsapp\.net)$/.test(lowerId)
               ? "direct"
               : "other";
-      const phone = getContactPhone(contact, id);
+      const chatIds = type === "direct"
+        ? directChatIdAliases(
+          id,
+          chat.id,
+          serialized.id,
+          contact?.id,
+          contact?.phoneNumber,
+          contact?.number,
+          contact?.userid,
+          contact?.phone,
+          serialized.contact?.id,
+          serialized.contact?.phoneNumber,
+          serialized.contact?.number,
+          serialized.contact?.userid,
+          serialized.contact?.phone
+        )
+        : [id];
+      const phone = getContactPhone(contact, id) || phoneFromChatIds(chatIds);
       const timestamp = number(chat.t || chat.timestamp || serialized.t || serialized.timestamp || lastMessage?.t || lastMessage?.timestamp);
       const name = firstText(
         chat.formattedTitle,
@@ -1945,6 +4125,7 @@ async function readWhatsAppChatsFromStore(client, maxRows) {
 
       return {
         id,
+        chatIds,
         name,
         phone,
         type,
@@ -1959,7 +4140,7 @@ async function readWhatsAppChatsFromStore(client, maxRows) {
         unreadCount: number(chat.unreadCount || serialized.unreadCount),
         timestamp,
         lastMessageBody,
-        sendable: Boolean(id && lowerId !== "status@broadcast" && !isReadOnly && type !== "other"),
+        sendable: Boolean(id && !isReadOnly && (type === "direct" || type === "group")),
       };
     };
 
@@ -1967,20 +4148,65 @@ async function readWhatsAppChatsFromStore(client, maxRows) {
     const chats = modelsArray(window.Store.Chat)
       .sort((a, b) => number(b?.t || b?.timestamp) - number(a?.t || a?.timestamp));
 
+    const seenRowIds = new Set();
+
     for (const chat of chats) {
       if (rows.length >= rowLimit) break;
       try {
         const row = makeRow(chat);
-        if (row?.id) rows.push(row);
+        if (row?.id) {
+          rows.push(row);
+          seenRowIds.add(row.id);
+        }
       } catch (_) {}
+    }
+
+    for (const [id, names] of listMemberships.entries()) {
+      if (rows.length >= rowLimit || seenRowIds.has(id)) continue;
+      const lowerId = id.toLowerCase();
+      const contact = getStoreContact(null, id);
+      const listNames = Array.from(names || []).filter(Boolean);
+      const type = lowerId.endsWith("@g.us")
+        ? "group"
+        : lowerId.endsWith("@broadcast")
+          ? "list"
+          : /@(c\.us|lid|s\.whatsapp\.net)$/.test(lowerId)
+            ? "direct"
+            : "other";
+      if (type === "other") continue;
+      const chatIds = type === "direct"
+        ? directChatIdAliases(id, contact?.id, contact?.phoneNumber, contact?.number, contact?.userid, contact?.phone)
+        : [id];
+      const phone = getContactPhone(contact, id) || phoneFromChatIds(chatIds);
+
+      rows.push({
+        id,
+        chatIds,
+        name: firstText(contact?.formattedName, contact?.name, contact?.pushname, contact?.shortName, phone, id),
+        phone,
+        type,
+        isGroup: type === "group",
+        isList: type === "list" || listNames.length > 0,
+        isOther: false,
+        listNames,
+        isArchived: false,
+        isPinned: false,
+        isMuted: false,
+        isReadOnly: false,
+        unreadCount: 0,
+        timestamp: 0,
+        lastMessageBody: "",
+        sendable: Boolean(id && (type === "direct" || type === "group")),
+      });
+      seenRowIds.add(id);
     }
 
     return rows;
   }, maxRows);
 }
 
-async function loadWhatsAppPreviousChats(client, { limit = 1000 } = {}) {
-  const maxRows = Math.min(Math.max(Number(limit) || 1000, 1), 5000);
+async function loadWhatsAppPreviousChats(client, { limit = 5000 } = {}) {
+  const maxRows = Math.min(Math.max(Number(limit) || 5000, 1), 5000);
 
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
@@ -2014,13 +4240,69 @@ ipcMain.handle("whatsapp-disconnect", async () => {
   return { success: true };
 });
 
+function parseWhatsAppSenderSendAt(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return null;
+
+  const date = new Date(raw);
+  if (!Number.isFinite(date.getTime())) {
+    throw new Error("Please choose a valid WhatsApp sending time.");
+  }
+
+  return date;
+}
+
+function formatWhatsAppSenderRemaining(ms) {
+  const totalSeconds = Math.max(0, Math.ceil(Number(ms || 0) / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  if (minutes > 0) return `${minutes}m ${seconds}s`;
+  return `${seconds}s`;
+}
+
+function formatWhatsAppSenderScheduleTime(date) {
+  try {
+    return date.toLocaleString(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch (_) {
+    return date.toISOString();
+  }
+}
+
+async function waitForWhatsAppSenderSchedule(sendAt, reply) {
+  while (true) {
+    const waitMs = sendAt.getTime() - Date.now();
+    if (waitMs <= 0) return;
+
+    reply("whatsapp-progress", {
+      mode: "scheduled",
+      count: 0,
+      scheduledAt: sendAt.toISOString(),
+      waitMs,
+      currentPhone: "Scheduled",
+      message: `Scheduled for ${formatWhatsAppSenderScheduleTime(sendAt)}. Starts in ${formatWhatsAppSenderRemaining(waitMs)}.`,
+    });
+
+    await delayMs(Math.min(waitMs, WHATSAPP_SENDER_SCHEDULE_NOTICE_MS));
+  }
+}
+
 async function runWhatsAppSender(event, payload = {}) {
+  const reply = (channel, data) => replyWhatsApp(event.sender, channel, data);
   const {
     numbers = [],
     chatTargets = [],
     message,
     mediaPath,
     mediaPaths,
+    sendAt,
     keepSession = false,
   } = payload;
 
@@ -2028,35 +4310,109 @@ async function runWhatsAppSender(event, payload = {}) {
   const requestedDelayMax = Number(payload.delayMax);
   const delayMin = Math.max(Number.isFinite(requestedDelayMin) ? requestedDelayMin : 10000, 0);
   const delayMax = Math.max(Number.isFinite(requestedDelayMax) ? requestedDelayMax : 20000, delayMin);
-  const targets = buildWhatsAppRecipientTargets({ numbers, chatTargets });
+  let targets = buildWhatsAppRecipientTargets({ numbers, chatTargets });
+  const messageText = String(message || "").trim();
+  const hasMedia = Array.isArray(mediaPaths)
+    ? mediaPaths.some((filePath) => String(filePath || "").trim())
+    : Boolean(String(mediaPath || "").trim());
+  let scheduledStartAt = null;
+
+  try {
+    scheduledStartAt = parseWhatsAppSenderSendAt(sendAt);
+  } catch (err) {
+    reply("whatsapp-error", { message: err.message });
+    return;
+  }
 
   log.info("=== start-whatsapp fired ===");
   log.info("WhatsApp sender targets:", targets.length);
 
   if (!targets.length) {
-    event.reply("whatsapp-error", { message: "Please provide at least one phone number or previous chat." });
+    reply("whatsapp-error", { message: "Please provide at least one phone number or previous chat." });
     return;
   }
 
+  if (!messageText && !hasMedia) {
+    reply("whatsapp-error", { message: "Type a message or attach at least one file before sending." });
+    return;
+  }
+
+  if (scheduledStartAt && scheduledStartAt.getTime() <= Date.now() - 5000) {
+    reply("whatsapp-error", { message: "The selected WhatsApp sending time has already passed." });
+    return;
+  }
+
+  const whatsappQuota = createTrialQuota(payload.trialContext, "whatsappMessagesToday", event.sender);
+  let quotaReservation = null;
+  let quotaReservedCount = 0;
+  const refundReservedQuota = async (amount, reason = "") => {
+    const refundAmount = Math.min(
+      Math.max(0, Math.floor(Number(amount || 0))),
+      quotaReservedCount
+    );
+    if (!refundAmount || quotaReservation?.isLifetimeUser) return;
+
+    try {
+      await whatsappQuota.refund({ ...quotaReservation, amount: refundAmount });
+      quotaReservedCount = Math.max(0, quotaReservedCount - refundAmount);
+    } catch (err) {
+      log.warn(
+        `Could not refund WhatsApp quota${reason ? ` after ${reason}` : ""}:`,
+        err.message || err
+      );
+    }
+  };
+
+  try {
+    quotaReservation = await whatsappQuota.take(targets.length, { allowPartial: true });
+    quotaReservedCount = Number(quotaReservation?.amount || 0);
+    if (!quotaReservation?.isLifetimeUser && quotaReservedCount < targets.length) {
+      log.warn(`WhatsApp trial quota reserved ${quotaReservedCount}/${targets.length} requested targets.`);
+      targets = targets.slice(0, quotaReservedCount);
+    }
+  } catch (err) {
+    reply("whatsapp-error", { message: friendlyTrialUsageError(err), trialLimit: serializeLimitError(err) });
+    return;
+  }
+
+  if (!targets.length) {
+    reply("whatsapp-error", { message: "WhatsApp free trial limit reached." });
+    return;
+  }
+
+  if (scheduledStartAt && scheduledStartAt.getTime() > Date.now()) {
+    await waitForWhatsAppSenderSchedule(scheduledStartAt, reply);
+  }
+
   const hadReusableClient = Boolean(activeClient && activeClientReady);
-  const shouldKeepSession = Boolean(keepSession || hadReusableClient || targets.some((target) => target.type === "chat"));
-  const messageText = String(message || "").trim();
   let attachments = [];
 
   try {
     attachments = await prepareWhatsAppSenderAttachments({ mediaPath, mediaPaths });
   } catch (err) {
     log.error("WhatsApp media prep error:", err.message);
-    event.reply("whatsapp-error", { message: err.message });
+    reply("whatsapp-error", { message: err.message });
+    await refundReservedQuota(quotaReservedCount, "media preparation failure");
     return;
   }
+  const shouldKeepSession = Boolean(
+    keepSession ||
+    hadReusableClient ||
+    attachments.some(isWhatsAppInlineMediaAttachment) ||
+    targets.some((target) => target.type === "chat")
+  );
+  const fastInlineMediaPath = canUseFastWhatsAppInlineMediaPath(attachments);
 
   let client;
   try {
-    client = await ensureWhatsAppSenderClient(event.sender, { mode: "send" });
+    client = await ensureWhatsAppSenderClient(event.sender, {
+      mode: "send",
+      requireMedia: attachments.length > 0,
+    });
   } catch (err) {
     log.error("WhatsApp failed to start:", err.message);
-    event.reply("whatsapp-error", { message: `WhatsApp failed to start: ${err.message}` });
+    reply("whatsapp-error", { message: friendlyWhatsAppError(err, "WhatsApp failed to start. Please try again.") });
+    await refundReservedQuota(quotaReservedCount, "startup failure");
     return;
   }
 
@@ -2071,7 +4427,7 @@ async function runWhatsAppSender(event, payload = {}) {
       success,
     };
     campaignResults.push(result);
-    event.reply("whatsapp-progress", {
+    reply("whatsapp-progress", {
       count,
       currentPhone: result.phone || result.chatId || result.name,
       currentName: result.name,
@@ -2081,6 +4437,154 @@ async function runWhatsAppSender(event, payload = {}) {
       success,
     });
   };
+  const resolveTargetChatId = async (senderClient, target, { forceAliasRefresh = false } = {}) => {
+    if (target.type !== "number") {
+      if (target.invalid) {
+        const fallbackPhone = normalizePhone(target.phone);
+        if (fallbackPhone.length >= 7) {
+          return await resolveWhatsAppNumberChatId(senderClient, fallbackPhone, {
+            fastMediaPath: fastInlineMediaPath && !forceAliasRefresh,
+          });
+        }
+        return {
+          deliverable: false,
+          chatId: target.chatId || "",
+          status: target.invalidReason || "Invalid WhatsApp chat ID",
+        };
+      }
+
+      const originalChatIds = uniqueWhatsAppChatIds([target.chatIds, target.chatId]);
+      const originalChatId = originalChatIds[0] || "";
+      let phone = normalizePhone(target.phone) || originalChatIds.map(phoneFromWhatsAppPhoneChatId).find(Boolean) || "";
+      const chatType = String(target.chatType || "").toLowerCase();
+      const directLikeChat = chatType === "direct" || originalChatIds.some(isWhatsAppDirectChatId);
+      let directChatIds = originalChatIds.filter(isWhatsAppDirectChatId);
+
+      if (directLikeChat && directChatIds.length && (!fastInlineMediaPath || forceAliasRefresh)) {
+        directChatIds = await resolveWhatsAppDirectChatIdAliases(senderClient, directChatIds);
+        phone = phone || directChatIds.map(phoneFromWhatsAppPhoneChatId).find(Boolean) || "";
+      }
+
+      if (directLikeChat && phone.length >= 7) {
+        const phoneResolution = await resolveWhatsAppNumberChatId(senderClient, phone, {
+          fastMediaPath: fastInlineMediaPath && !forceAliasRefresh,
+        });
+        if (phoneResolution.deliverable) {
+          const phoneChatIds = Array.isArray(phoneResolution.chatIds) && phoneResolution.chatIds.length
+            ? phoneResolution.chatIds
+            : [phoneResolution.chatId].filter(Boolean);
+          const chatIds = preferWhatsAppDirectSendChatIds(uniqueWhatsAppChatIds([
+            phoneChatIds,
+            buildWhatsAppDirectChatIdCandidates({ phone, resolvedChatId: phoneResolution.chatId, originalChatId }),
+            directChatIds,
+            originalChatIds,
+          ]).filter(isWhatsAppDirectChatId));
+          return {
+            ...phoneResolution,
+            chatId: chatIds[0] || phoneResolution.chatId,
+            chatIds,
+          };
+        }
+
+        if (!originalChatId) {
+          return phoneResolution;
+        }
+      }
+
+      if (!originalChatIds.length) {
+        return { deliverable: false, chatId: "", status: "Missing Chat ID" };
+      }
+
+      const chatIds = directLikeChat
+        ? preferWhatsAppDirectSendChatIds(uniqueWhatsAppChatIds([
+          buildWhatsAppDirectChatIdCandidates({ phone, originalChatId }),
+          directChatIds,
+          originalChatIds,
+        ]).filter(isWhatsAppDirectChatId))
+        : originalChatIds.slice(0, 1);
+      return { deliverable: true, chatId: chatIds[0] || originalChatId, chatIds };
+    }
+
+    return await resolveWhatsAppNumberChatId(senderClient, target.phone, {
+      fastMediaPath: fastInlineMediaPath && !forceAliasRefresh,
+    });
+  };
+  const isInvalidWhatsAppChatIdError = (err) => {
+    if (err?.code === "WHATSAPP_CHAT_NOT_FOUND") return true;
+    return /invalid whatsapp chat id|invalid chat id|invalid wid|invalid jid/i
+      .test(String(err?.message || err?.originalMessage || err || ""));
+  };
+  const isWhatsAppChatAliasRetryError = (err) => {
+    return isInvalidWhatsAppChatIdError(err) || isWhatsAppLidChatTableError(err);
+  };
+  const statusFromSendError = (err) => {
+    if (isTrialLimitError(err)) return "Trial Limit Reached";
+    if (isWhatsAppWebNetworkError(err)) return "Failed: Cannot reach WhatsApp Web";
+    if (err.message === "Empty message") return "Empty Message";
+    if (isWhatsAppLidChatTableError(err)) {
+      return "Failed: WhatsApp could not resolve this chat's LID";
+    }
+    if (isInvalidWhatsAppChatIdError(err)) {
+      return "Failed: Invalid WhatsApp chat ID";
+    }
+    if (isRecoverableWhatsAppSenderRuntimeError(err)) {
+      return "Failed: WhatsApp Web did not finish loading. Try again.";
+    }
+    if (isWhatsAppMediaSendError(err)) {
+      return "Failed: WhatsApp media upload failed";
+    }
+    return `Failed: ${String(err.message || err).substring(0, 50)}`;
+  };
+  const sendPreparedWithQuota = async (chatId, options = {}) => {
+    return await sendPreparedWhatsAppMessage(client, chatId, messageText, attachments, options);
+  };
+  const sendPreparedToCandidateChatIds = async (candidateChatIds, options = {}) => {
+    const candidates = [];
+    const seen = new Set();
+    for (const candidate of Array.isArray(candidateChatIds) ? candidateChatIds : [candidateChatIds]) {
+      const id = serializedId(candidate);
+      if (!id || seen.has(id.toLowerCase())) continue;
+      if (!isSendableChatId(id)) {
+        const err = new Error(`Invalid WhatsApp chat ID: ${id}`);
+        err.code = "WHATSAPP_CHAT_NOT_FOUND";
+        throw err;
+      }
+      seen.add(id.toLowerCase());
+      candidates.push(id);
+    }
+
+    if (!candidates.length) {
+      throw new Error("Missing WhatsApp chat id");
+    }
+
+    const sendCandidates = attachments.length
+      ? orderWhatsAppMediaSendCandidateChatIds(candidates)
+      : candidates;
+    let lastError = null;
+    for (let candidateIndex = 0; candidateIndex < sendCandidates.length; candidateIndex++) {
+      const candidate = sendCandidates[candidateIndex];
+      try {
+        const sentChatId = await sendPreparedWithQuota(candidate, options);
+        if (candidateIndex > 0) {
+          log.info(`WhatsApp sender delivered using alternate chat id ${candidate}.`);
+        }
+        return sentChatId || candidate;
+      } catch (err) {
+        lastError = err;
+        if (isTrialLimitError(err) || isRecoverableWhatsAppSenderRuntimeError(err)) throw err;
+        if (!isWhatsAppChatAliasRetryError(err)) throw err;
+        if (candidateIndex < sendCandidates.length - 1) {
+          log.warn(
+            `WhatsApp rejected chat id ${candidate}; trying alternate direct id:`,
+            err.originalMessage || err.message || err
+          );
+          continue;
+        }
+      }
+    }
+
+    throw lastError || new Error("Missing WhatsApp chat id");
+  };
 
   try {
     for (let i = 0; i < targets.length; i++) {
@@ -2088,34 +4592,126 @@ async function runWhatsAppSender(event, payload = {}) {
       let statusText = "Sent Successfully";
       let isSuccess = false;
       let chatId = target.chatId || "";
+      let reachedTrialLimit = false;
+      let attemptedCandidateChatIds = [];
 
       try {
-        if (target.type === "number") {
-          if (!target.phone || target.phone.length < 7) {
-            statusText = "Invalid Number";
-            replyResult(i + 1, target, statusText, false);
-            continue;
+        const sendToTarget = async () => {
+          const resolution = await resolveTargetChatId(client, target);
+          const candidateChatIds = Array.isArray(resolution.chatIds) && resolution.chatIds.length
+            ? resolution.chatIds
+            : [resolution.chatId].filter(Boolean);
+          attemptedCandidateChatIds = candidateChatIds;
+          chatId = candidateChatIds[0] || resolution.chatId || chatId;
+          if (!resolution.deliverable) {
+            statusText = resolution.status;
+            return false;
           }
 
-          const numberId = await client.getNumberId(target.phone);
-          if (!numberId) {
-            statusText = "Not on WhatsApp";
-            replyResult(i + 1, target, statusText, false);
-            continue;
-          }
-          chatId = numberId._serialized;
+          chatId = await sendPreparedToCandidateChatIds(candidateChatIds);
+          return true;
+        };
+
+        isSuccess = await sendToTarget();
+        if (!isSuccess) {
+          replyResult(i + 1, target, statusText, false, chatId);
+          continue;
         }
-
-        await sendPreparedWhatsAppMessage(client, chatId, messageText, attachments);
         isSuccess = true;
       } catch (sendErr) {
-        log.error(`WhatsApp send error for ${target.label || target.phone || target.chatId}:`, sendErr.message);
-        statusText = sendErr.message === "Empty message"
-          ? "Empty Message"
-          : `Failed: ${sendErr.message.substring(0, 50)}`;
+        let finalSendError = sendErr;
+
+        if (isRecoverableWhatsAppSenderRuntimeError(sendErr)) {
+          log.warn(`WhatsApp sender runtime was incomplete for ${target.label || target.phone || target.chatId}; recreating client and retrying once.`);
+          try {
+            await closeActiveWhatsAppSenderClient();
+            client = await ensureWhatsAppSenderClient(event.sender, {
+              mode: "send",
+              requireMedia: attachments.length > 0,
+            });
+            chatId = target.chatId || "";
+            const resolution = await resolveTargetChatId(client, target);
+            const candidateChatIds = Array.isArray(resolution.chatIds) && resolution.chatIds.length
+              ? resolution.chatIds
+              : [resolution.chatId].filter(Boolean);
+            attemptedCandidateChatIds = candidateChatIds;
+            chatId = candidateChatIds[0] || resolution.chatId || chatId;
+            if (!resolution.deliverable) {
+              statusText = resolution.status;
+              finalSendError = null;
+            } else {
+              chatId = await sendPreparedToCandidateChatIds(candidateChatIds);
+              isSuccess = true;
+              finalSendError = null;
+            }
+          } catch (retryErr) {
+            finalSendError = retryErr;
+          }
+        }
+
+        if (finalSendError && isWhatsAppChatAliasRetryError(finalSendError)) {
+          log.warn(`WhatsApp chat alias failed for ${target.label || target.phone || target.chatId}; refreshing LID/phone aliases and retrying once.`);
+          try {
+            const resolution = await resolveTargetChatId(client, target, { forceAliasRefresh: true });
+            const candidateChatIds = Array.isArray(resolution.chatIds) && resolution.chatIds.length
+              ? resolution.chatIds
+              : [resolution.chatId].filter(Boolean);
+            attemptedCandidateChatIds = candidateChatIds;
+            chatId = candidateChatIds[0] || resolution.chatId || chatId;
+            if (!resolution.deliverable) {
+              statusText = resolution.status;
+              finalSendError = null;
+            } else {
+              chatId = await sendPreparedToCandidateChatIds(candidateChatIds, { forceChatPrep: true });
+              isSuccess = true;
+              finalSendError = null;
+            }
+          } catch (aliasRetryErr) {
+            finalSendError = aliasRetryErr;
+          }
+        }
+
+        if (finalSendError && isWhatsAppChatAliasRetryError(finalSendError)) {
+          const fallbackPhone = firstWhatsAppPhoneCandidate([
+            target.phone,
+            target.raw,
+            attemptedCandidateChatIds,
+            target.chatIds,
+            target.chatId,
+            chatId,
+          ]);
+          const canUseUiFallback = fallbackPhone.length >= 7 &&
+            String(target.chatType || target.type || "").toLowerCase() !== "group";
+          if (canUseUiFallback) {
+            log.warn(`WhatsApp direct send failed for ${target.label || fallbackPhone}; trying browser UI fallback.`);
+            try {
+              chatId = await sendWhatsAppViaUiFallback(client, {
+                phone: fallbackPhone,
+                messageText,
+                attachments,
+              });
+              isSuccess = true;
+              statusText = "Sent Successfully";
+              finalSendError = null;
+            } catch (uiFallbackErr) {
+              log.warn(
+                `WhatsApp browser UI fallback failed for ${target.label || fallbackPhone}:`,
+                uiFallbackErr.stack || uiFallbackErr.message || uiFallbackErr
+              );
+              finalSendError = uiFallbackErr;
+            }
+          }
+        }
+
+        if (finalSendError) {
+          log.error(`WhatsApp send error for ${target.label || target.phone || target.chatId}:`, finalSendError.stack || finalSendError.message || finalSendError);
+          reachedTrialLimit = isTrialLimitError(finalSendError);
+          statusText = statusFromSendError(finalSendError);
+        }
       }
 
       replyResult(i + 1, target, statusText, isSuccess, chatId);
+      if (reachedTrialLimit) break;
 
       if (i < targets.length - 1) {
         const waitMs = delayMin + Math.random() * (delayMax - delayMin);
@@ -2123,14 +4719,16 @@ async function runWhatsAppSender(event, payload = {}) {
       }
     }
 
+    const sent = campaignResults.filter((result) => result.success).length;
+    const failed = campaignResults.filter((result) => !result.success).length;
+    await refundReservedQuota(Math.max(0, quotaReservedCount - sent), "campaign completion");
+
     if (!shouldKeepSession) {
       await new Promise((resolve) => setTimeout(resolve, 5000));
       await closeActiveWhatsAppSenderClient();
     }
 
-    const sent = campaignResults.filter((result) => result.success).length;
-    const failed = campaignResults.filter((result) => !result.success).length;
-    event.reply("whatsapp-finished", {
+    reply("whatsapp-finished", {
       total: campaignResults.length,
       sent,
       failed,
@@ -2141,12 +4739,33 @@ async function runWhatsAppSender(event, payload = {}) {
   } catch (err) {
     log.error("WhatsApp sender campaign failed:", err.message);
     if (!hadReusableClient) await closeActiveWhatsAppSenderClient();
-    event.reply("whatsapp-error", { message: err.message });
+    const sent = campaignResults.filter((result) => result.success).length;
+    await refundReservedQuota(Math.max(0, quotaReservedCount - sent), "campaign failure");
+    reply("whatsapp-error", { message: friendlyWhatsAppError(err, err.message || "WhatsApp sender failed.") });
   }
 }
 
 ipcMain.on('start-whatsapp', async (event, payload = {}) => {
-    return runWhatsAppSender(event, payload);
+    if (activeWhatsAppSenderRun) {
+        replyWhatsApp(event.sender, "whatsapp-error", { message: "A WhatsApp send is already running. Please wait for it to finish." });
+        return;
+    }
+
+    activeWhatsAppSenderRun = runWhatsAppSender(event, payload)
+        .catch((err) => {
+            log.error("WhatsApp sender IPC failed:", err.stack || err.message || err);
+            replyWhatsApp(event.sender, "whatsapp-error", { message: err.message || "WhatsApp sender failed." });
+        })
+        .finally(() => {
+            activeWhatsAppSenderRun = null;
+        });
+    return activeWhatsAppSenderRun;
+});
+
+/*
+Legacy WhatsApp sender kept for reference only. The active sender flow above uses
+runWhatsAppSender, which handles saved chats, media, quotas, session reuse, and
+runtime recovery in one path.
     log.info('=== start-whatsapp fired ===');
     log.info('app.isPackaged:', app.isPackaged);
     log.info('process.resourcesPath:', process.resourcesPath);
@@ -2272,11 +4891,11 @@ const wwjs = require(wwjsResolved);
         clientId: 'main',
         dataPath: authPath,
     }),
-    // ✅ Use a specific known working WhatsApp Web version
-    webVersion: '2.3000.1015901620',
+    webVersion: null,
     webVersionCache: {
-        type: 'remote',
-        remotePath: 'https://raw.githubusercontent.com/wppconnect-team/wa-version/main/html/2.3000.1015901620.html',
+        type: 'local',
+        path: getSenderWebCachePath(),
+        strict: false,
     },
     puppeteer: {
         executablePath: chromePath,
@@ -2475,6 +5094,7 @@ client.on('auth_failure', (msg) => {
         });
     }
 });
+*/
 
 ipcMain.handle('open-media-dialog', async () => {
     const result = await dialog.showOpenDialog({
@@ -2483,8 +5103,9 @@ ipcMain.handle('open-media-dialog', async () => {
             {
                 name: 'Files & Media',
                 extensions: [
-                    'jpg', 'jpeg', 'png',
-                    'mp4', '3gp',
+                    'jpg', 'jpeg', 'png', 'webp', 'gif',
+                    'mp4', '3gp', 'mov', 'm4v', 'webm', 'avi', 'mkv',
+                    'mp3', 'm4a', 'aac', 'ogg', 'opus', 'wav',
                     'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
                     'txt', 'csv', 'zip',
                 ],
@@ -2550,8 +5171,25 @@ ipcMain.handle('open-any-file-dialog', async () => {
 });
 
 // Send email campaign
-ipcMain.on('start-email-campaign', async (event, { emails, subject, body, attachmentPath, credentials }) => {
-    console.log(`📧 Starting email campaign: ${emails.length} recipients`);
+ipcMain.on('start-email-campaign', async (event, payload = {}) => {
+    const {
+        emails = [],
+        subject = "",
+        body = "",
+        attachmentPath,
+        credentials = {},
+        trialContext,
+    } = payload || {};
+    const uniqueEmails = [...new Set((Array.isArray(emails) ? emails : [])
+        .map((email) => String(email || "").trim())
+        .filter((email) => email.includes("@")))];
+
+    if (!uniqueEmails.length) {
+        event.reply('email-error', { message: 'Please provide at least one valid email address.' });
+        return;
+    }
+
+    console.log(`Starting email campaign: ${uniqueEmails.length} recipients`);
 
     // Create transporter
     const transporter = nodemailer.createTransport({
@@ -2574,6 +5212,22 @@ ipcMain.on('start-email-campaign', async (event, { emails, subject, body, attach
         return;
     }
 
+    try {
+        const emailQuota = createTrialQuota(trialContext, "emailsSent", event.sender);
+        await emailQuota.take(uniqueEmails.length);
+    } catch (err) {
+        if (isTrialLimitError(err)) {
+            sendTrialLimitReached(event.sender, err);
+            event.reply('email-error', {
+                message: err.message || 'Email sending limit reached.',
+                trialLimit: serializeLimitError(err),
+            });
+        } else {
+            event.reply('email-error', { message: err.message || 'Could not update email usage limit.' });
+        }
+        return;
+    }
+
     // Build attachment if provided
     let attachments = [];
     if (attachmentPath && fs.existsSync(attachmentPath)) {
@@ -2582,12 +5236,12 @@ ipcMain.on('start-email-campaign', async (event, { emails, subject, body, attach
     }
 
     // Send to each recipient
-    for (let i = 0; i < emails.length; i++) {
-        const email = emails[i];
+    for (let i = 0; i < uniqueEmails.length; i++) {
+        const email = uniqueEmails[i];
         let statusText = 'Sent Successfully';
         let isSuccess = false;
 
-        console.log(`\n📤 [${i+1}/${emails.length}] → ${email}`);
+        console.log(`\n[${i + 1}/${uniqueEmails.length}] -> ${email}`);
 
         try {
             await transporter.sendMail({
@@ -2612,7 +5266,7 @@ ipcMain.on('start-email-campaign', async (event, { emails, subject, body, attach
         });
 
         // Delay between emails (3–7 seconds)
-        if (i < emails.length - 1) {
+        if (i < uniqueEmails.length - 1) {
             const delay = 3000 + Math.random() * 4000;
             console.log(`⏳ Waiting ${(delay/1000).toFixed(1)}s...`);
             await new Promise(r => setTimeout(r, delay));
@@ -2681,10 +5335,24 @@ ipcMain.handle("facebook-login", async (event, args = {}) => {
   });
 });
 
+ipcMain.handle("facebook-open-manual-login", async (event, args = {}) => {
+  try {
+    const sendStatus = (payload) => event.sender.send("facebook-login-status", payload);
+    return await facebookService.openManualLoginWindow({
+      url: String(args?.url || ""),
+      onStatus: sendStatus,
+    });
+  } catch (err) {
+    log.error("Facebook secure login window failed:", err.message);
+    return { success: false, status: "login_error", loggedIn: false, error: err.message };
+  }
+});
+
 ipcMain.handle("facebook-open", async (_event, url) => {
   try {
-    const currentUrl = await facebookService.openFacebook(url);
-    return { success: true, url: currentUrl };
+    const result = await facebookService.openFacebook(url);
+    if (result && typeof result === "object") return { success: true, ...result };
+    return { success: true, url: result };
   } catch (err) {
     log.error("Facebook open failed:", err.message);
     return { success: false, error: err.message };
@@ -2812,17 +5480,57 @@ ipcMain.handle("facebook-export-pages", async (_event, { pages, format } = {}) =
   }
 });
 
+ipcMain.handle("facebook-export-marketplace-listings", async (_event, { listings, format } = {}) => {
+  try {
+    const safeFormat = ["csv", "xlsx", "json"].includes(format) ? format : "csv";
+    const defaultPath = path.join(app.getPath("documents"), `facebook-marketplace-listings.${safeFormat}`);
+    const result = await dialog.showSaveDialog({
+      title: "Export Facebook Marketplace Listings",
+      defaultPath,
+      filters: [
+        { name: "CSV", extensions: ["csv"] },
+        { name: "Excel", extensions: ["xlsx"] },
+        { name: "JSON", extensions: ["json"] },
+      ],
+    });
+
+    if (result.canceled || !result.filePath) return { success: false, canceled: true };
+
+    facebookService.exportMarketplaceListings(result.filePath, Array.isArray(listings) ? listings : [], safeFormat);
+    log.info("Facebook Marketplace listings exported:", { format: safeFormat, count: listings?.length || 0 });
+    return { success: true, filePath: result.filePath };
+  } catch (err) {
+    log.error("Facebook Marketplace export failed:", err.message);
+    return { success: false, error: err.message };
+  }
+});
+
 ipcMain.on("facebook-start-collection", async (event, args = {}) => {
   try {
-    const result = await facebookService.startCollection(args, (progress) => {
+    const profileQuota = createTrialQuota(args.trialContext, "facebookProfiles", event.sender);
+    await profileQuota.assertAvailable();
+    const allowedProfiles = await profileQuota.remainingCount(Number(args.maxProfiles || 500));
+    const collectionArgs = {
+      ...args,
+      maxProfiles: Math.max(1, Math.floor(allowedProfiles)),
+    };
+    const result = await facebookService.startCollection(collectionArgs, (progress) => {
       event.sender.send("facebook-collection-progress", progress);
     });
+    const collectedCount = Array.isArray(result?.collectedProfiles)
+      ? result.collectedProfiles.length
+      : Array.isArray(result?.profiles)
+        ? result.profiles.length
+        : 0;
+    if (collectedCount > 0) await profileQuota.take(collectedCount);
     event.sender.send("facebook-collection-result", result);
   } catch (err) {
     log.error("Facebook start-collection IPC error:", err.message);
+    if (isTrialLimitError(err)) sendTrialLimitReached(event.sender, err);
     event.sender.send("facebook-collection-result", {
       success: false,
       error: err.message,
+      trialLimit: serializeLimitError(err),
       profiles: [],
     });
   }
@@ -2853,17 +5561,49 @@ ipcMain.handle("facebook-stop-page-search", async () => {
   return facebookService.stopPageSearch();
 });
 
+ipcMain.on("facebook-start-marketplace-search", async (event, args = {}) => {
+  const sender = event.sender;
+  try {
+    const result = await facebookService.startMarketplaceSearch(args, (progress) => {
+      sendIfAlive(sender, "facebook-marketplace-progress", progress);
+    });
+    sendIfAlive(sender, "facebook-marketplace-result", result);
+  } catch (err) {
+    log.error("Facebook start-marketplace-search IPC error:", err.message);
+    sendIfAlive(sender, "facebook-marketplace-result", {
+      success: false,
+      error: err.message,
+      listings: Array.isArray(args.existingListings) ? args.existingListings : [],
+    });
+  }
+});
+
+ipcMain.handle("facebook-stop-marketplace-search", async () => {
+  return facebookService.stopMarketplaceSearch();
+});
+
 async function runFacebookMessaging(event, args = {}) {
   try {
-    const result = await facebookService.startMessaging(args, (progress) => {
+    const messageQuota = createTrialQuota(args.trialContext, "facebookMessagesToday", event.sender);
+    await messageQuota.assertAvailable();
+    const profiles = Array.isArray(args.profiles) ? args.profiles : [];
+    const allowedMessages = await messageQuota.remainingCount(profiles.length || 1);
+    const messagingArgs = {
+      ...args,
+      profiles: profiles.slice(0, Math.max(0, Math.floor(allowedMessages))),
+      messageLimiter: messageQuota,
+    };
+    const result = await facebookService.startMessaging(messagingArgs, (progress) => {
       event.sender.send("facebook-message-progress", progress);
     });
     event.sender.send("facebook-message-result", result);
   } catch (err) {
     log.error("Facebook send-messages IPC error:", err.message);
+    if (isTrialLimitError(err)) sendTrialLimitReached(event.sender, err);
     event.sender.send("facebook-message-result", {
       success: false,
       error: err.message,
+      trialLimit: serializeLimitError(err),
       profiles: Array.isArray(args.profiles) ? args.profiles : [],
     });
   }
@@ -2935,6 +5675,7 @@ async function autoStartNgrokWebhookTunnel(reason = "auto") {
 ipcMain.handle("whatsapp-crm", async (_event, payload = {}) => {
   const action = String(payload.action || "");
   const args = payload.args || {};
+  rememberTrialContext(args.trialContext);
 
   try {
     switch (action) {
@@ -2954,6 +5695,8 @@ ipcMain.handle("whatsapp-crm", async (_event, payload = {}) => {
         return await whatsappCrmService.updateBusinessProfilePicture(args);
       case "getWebhookHealth":
         return { success: true, webhookHealth: whatsappCrmService.webhookHealth() };
+      case "getDeliveryDiagnostics":
+        return { success: true, deliveryDiagnostics: whatsappCrmService.getDeliveryDiagnostics(args) };
       case "checkWebhookReachability":
         return await whatsappCrmService.checkWebhookReachability();
       case "sendWebhookTestMessage":
@@ -3014,6 +5757,10 @@ ipcMain.handle("whatsapp-crm", async (_event, payload = {}) => {
       }
       case "getTemplates":
         return { success: true, templates: whatsappCrmService.listTemplates() };
+      case "syncTemplatesFromMeta":
+        return await whatsappCrmService.syncTemplatesFromMeta();
+      case "submitTemplateToMeta":
+        return await whatsappCrmService.submitTemplateToMeta(args);
       case "saveTemplate":
         return { success: true, template: whatsappCrmService.saveTemplate(args) };
       case "getCampaigns":
@@ -3046,9 +5793,11 @@ ipcMain.handle("whatsapp-crm", async (_event, payload = {}) => {
     }
   } catch (err) {
     log.error("WhatsApp CRM IPC error:", err.message);
+    if (isTrialLimitError(err)) sendTrialLimitReached(_event.sender, err);
     return {
       success: false,
       error: err.message,
+      trialLimit: serializeLimitError(err),
       requiresTemplate: Boolean(err.requiresTemplate),
       reason: err.reason || null,
       help: err.help || null,

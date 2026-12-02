@@ -1,15 +1,19 @@
 {
   "pdfPath": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\output\\pdf\\veilminer-feature-guide.pdf",
   "htmlPath": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-feature-overview\\veilminer-feature-overview.html",
-  "pdfBytes": 7495636,
-  "expectedPages": 13,
-  "featureCount": 6,
+  "pdfBytes": 8809239,
+  "expectedPages": 30,
+  "featureCount": 12,
   "imageCount": 30,
+  "layout": "One enlarged image per page",
   "qa": {
     "cover": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-feature-overview\\qa\\preview-cover.png",
     "findLocations": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-feature-overview\\qa\\preview-find-locations.png",
     "email": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-feature-overview\\qa\\preview-email.png",
     "facebookGroup": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-feature-overview\\qa\\preview-facebook-group.png",
-    "whatsAppCrm": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-feature-overview\\qa\\preview-whatsapp-crm.png"
+    "whatsAppCrm": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-feature-overview\\qa\\preview-whatsapp-crm.png",
+    "pdfCover": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-feature-overview\\qa\\pdf-preview-cover.png",
+    "pdfMiddle": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-feature-overview\\qa\\pdf-preview-middle.png",
+    "pdfEnd": "C:\\Users\\Office\\Desktop\\gm_vue_scraper\\tmp\\pdfs\\lastapp-feature-overview\\qa\\pdf-preview-end.png"
   }
 }

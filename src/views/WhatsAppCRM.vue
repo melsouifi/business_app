@@ -48,12 +48,14 @@
                 <div class="header-copy">
                     <p class="eyebrow"><Icon name="message" /> WhatsApp CRM</p>
                     <h1>{{ activeTabTitle }}</h1>
+                    <p class="subtitle">{{ activeTabSubtitle }}</p>
                     <div class="header-facts">
-                        <span><strong>{{ contacts.length }}</strong> Contacts</span>
-                        <span><strong>{{ templates.length }}</strong> Templates</span>
-                    <span><strong>{{ campaigns.length }}</strong> Campaigns</span>
+                        <span v-for="fact in activeHeaderFacts" :key="fact.label">
+                            <strong>{{ fact.value }}</strong>
+                            {{ fact.label }}
+                        </span>
+                    </div>
                 </div>
-            </div>
             <div class="header-status">
                 <div :class="['live-pill', { syncing: liveSync.refreshPending }]">
                     <Icon name="radio" />
@@ -87,6 +89,7 @@
                 <div>
                     <p>{{ card.label }}</p>
                     <strong>{{ card.value }}</strong>
+                    <small v-if="card.detail">{{ card.detail }}</small>
                 </div>
             </article>
         </section>
@@ -120,7 +123,7 @@
                     </label>
                     <label>
                         <span>Meta App ID</span>
-                        <input v-model="cloudForm.metaAppId" type="text" placeholder="Optional for profile photo upload" />
+                        <input v-model="cloudForm.metaAppId" type="text" placeholder="Required for image templates and profile photo upload" />
                     </label>
                     <label>
                         <span>Permanent Access Token</span>
@@ -156,6 +159,7 @@
             <aside class="setup-side">
                 <h3>Backend Status</h3>
                 <div class="status-list">
+                    <p><span>Meta App ID</span><strong>{{ metaAppIdStatusLabel }}</strong></p>
                     <p><span>Token</span><strong>{{ configuredLabel(settings?.cloud?.accessTokenConfigured, settings?.cloud?.accessTokenSource) }}</strong></p>
                     <p><span>App secret</span><strong>{{ configuredLabel(settings?.cloud?.appSecretConfigured, settings?.cloud?.appSecretSource) }}</strong></p>
                     <p><span>Verify token</span><strong>{{ configuredLabel(settings?.cloud?.webhookVerifyTokenConfigured, settings?.cloud?.webhookVerifyTokenSource) }}</strong></p>
@@ -349,9 +353,16 @@
 
         <section v-if="activeTab === 'inbox'" class="inbox-layout">
             <div class="inbox-command-bar">
-                <div>
+                <div class="inbox-command-copy">
                     <h2>Team Inbox</h2>
-                    <p>{{ conversations.length }} conversations - {{ totalUnread }} unread - {{ openConversationCount }} open</p>
+                    <p>{{ conversations.length }} conversation{{ conversations.length === 1 ? '' : 's' }} shown - {{ conversationFilterSummary }}</p>
+                    <div class="inbox-metric-row" aria-label="Inbox summary">
+                        <span v-for="card in inboxSummaryCards" :key="card.label" :class="['inbox-metric-pill', card.tone]">
+                            <Icon :name="card.icon" />
+                            <strong>{{ card.value }}</strong>
+                            <small>{{ card.label }}</small>
+                        </span>
+                    </div>
                 </div>
                 <div class="toolbar-actions">
                     <span :class="['sync-status', { active: liveSync.eventBridge, busy: liveSync.refreshPending }]">
@@ -371,7 +382,29 @@
                         <Icon :name="isQuickChatOpen ? 'x' : 'chat'" />
                         <span>{{ isQuickChatOpen ? 'Close' : 'New Chat' }}</span>
                     </button>
+                    <button type="button" class="secondary-btn action-btn" title="Send an approved template to new numbers" @click="openNewNumbersCampaign">
+                        <Icon name="send" />
+                        <span>New Numbers</span>
+                    </button>
                 </div>
+            </div>
+
+            <div class="inbox-state-strip" aria-label="Inbox state">
+                <span>
+                    <Icon name="inbox" />
+                    <small>View</small>
+                    <strong>{{ conversationFilterSummary }}</strong>
+                </span>
+                <span>
+                    <Icon name="contacts" />
+                    <small>Bulk selection</small>
+                    <strong>{{ selectedConversationIds.length ? `${selectedConversationIds.length} selected` : 'None selected' }}</strong>
+                </span>
+                <span>
+                    <Icon name="templates" />
+                    <small>Reply window</small>
+                    <strong>{{ selectedConversation ? selectedConversationWindowLabel : 'Select a chat' }}</strong>
+                </span>
             </div>
 
             <form v-if="isQuickChatOpen" class="quick-chat-card" @submit.prevent="startQuickChat">
@@ -422,20 +455,41 @@
                 <div class="quick-chat-template">
                     <div class="quick-chat-template-copy">
                         <strong>
-                            Optional Template
+                            New Customer Template
                             <em v-if="templatesFeatureDisabled" class="inline-coming-soon">Coming Soon</em>
                         </strong>
-                        <span>{{ templatesFeatureDisabled ? comingSoonFeatureMessage : 'Send an approved template before opening, or open the chat and type a normal message.' }}</span>
+                        <span>{{ templatesFeatureDisabled ? comingSoonFeatureMessage : 'Use an approved template to start a chat with a new or inactive customer.' }}</span>
                     </div>
-                    <select v-model="quickChat.templateName" :disabled="templatesFeatureDisabled" @change="setQuickChatTemplateFromSelection">
+                    <select v-model="quickChat.templateId" :disabled="templatesFeatureDisabled || !approvedTemplates.length" @change="setQuickChatTemplateFromSelection">
                         <option value="">No template</option>
-                        <option v-for="template in templates" :key="template.id" :value="template.name">
+                        <option v-for="template in approvedTemplates" :key="template.id" :value="template.id"
+                            :data-template-id="template.id" :data-template-name="template.name" :data-language="template.language">
                             {{ template.name }} ({{ template.language }})
                         </option>
                     </select>
                     <input v-model="quickChat.templateLanguage" type="text" placeholder="en_US" :disabled="templatesFeatureDisabled" />
                     <input v-model="quickChat.templateVariablesText" type="text" placeholder="Variables, comma separated" :disabled="templatesFeatureDisabled" />
-                    <button type="button" class="secondary-btn action-btn" :disabled="!canSendQuickChatTemplate || startingChat" @click="startQuickChatWithTemplate">
+                    <div v-if="selectedQuickChatTemplateNeedsHeaderImage" class="template-image-picker compact">
+                        <input ref="quickChatTemplateImageInput" type="file" class="hidden" :accept="TEMPLATE_IMAGE_ACCEPT" @change="handleQuickChatTemplateImageSelect" />
+                        <Icon name="image" />
+                        <span>
+                            <strong>{{ templateImageLabel(quickChat.templateHeaderImage || templateDefaultHeaderImage(selectedQuickChatTemplate), 'Header image needed') }}</strong>
+                            <small :class="{ warning: templateImageSizeError(quickChat.templateHeaderImage) }">{{ templateImageMetaLabel(quickChat.templateHeaderImage || templateDefaultHeaderImage(selectedQuickChatTemplate)) }}</small>
+                        </span>
+                        <div class="row-actions">
+                            <button type="button" class="secondary-btn icon-btn" title="Choose image" @click="openQuickChatTemplateImagePicker">
+                                <Icon name="upload" />
+                            </button>
+                            <button type="button" class="secondary-btn icon-btn" title="Remove image" :disabled="!quickChat.templateHeaderImage" @click="clearQuickChatTemplateImage">
+                                <Icon name="x" />
+                            </button>
+                        </div>
+                    </div>
+                    <span :class="['template-inline-status', quickChatTemplateDisabledReason ? 'warning' : 'ready']">
+                        {{ quickChatTemplateReadinessLabel }}
+                    </span>
+                    <button type="button" class="secondary-btn action-btn" :disabled="!canSendQuickChatTemplate || startingChat"
+                        :title="quickChatTemplateDisabledReason" @click="startQuickChatWithTemplate">
                         <Icon :name="startingChat ? 'spinner' : 'send'" :spin="startingChat" />
                         <span>{{ templatesFeatureDisabled ? 'Coming Soon' : startingChat ? 'Sending...' : 'Send Template' }}</span>
                     </button>
@@ -455,9 +509,13 @@
                 <div class="panel-heading">
                     <div>
                         <h3>Conversations</h3>
-                        <p>{{ conversations.length }} shown - {{ openConversationCount }} open</p>
+                        <p>{{ openConversationCount }} open - {{ unreadConversationCount }} unread chat{{ unreadConversationCount === 1 ? '' : 's' }}</p>
                     </div>
-                    <span v-if="totalUnread" class="unread-counter">{{ totalUnread }}</span>
+                    <button type="button" :class="['secondary-btn', 'icon-btn', 'unread-filter-toggle', { active: conversationFilters.unreadOnly }]"
+                        title="Toggle unread conversations" @click="toggleUnreadOnly">
+                        <Icon name="bell" />
+                        <span v-if="totalUnread">{{ totalUnread }}</span>
+                    </button>
                 </div>
                 <div class="conversation-controls-scroll" aria-label="Conversation filters and bulk actions">
                     <div class="filter-stack">
@@ -582,13 +640,16 @@
                                     <div class="conversation-top">
                                         <div class="conversation-title-stack">
                                             <strong>{{ conversation.contact?.name || conversation.title || conversation.phone }}</strong>
-                                            <small v-if="conversation.phone || conversation.whatsappId || conversation.contact?.phone">
-                                                {{ conversation.phone || conversation.whatsappId || conversation.contact?.phone }}
+                                            <small v-if="conversationDisplayId(conversation)">
+                                                {{ conversationDisplayId(conversation) }}
                                             </small>
                                         </div>
-                                        <span>{{ shortDate(conversation.lastMessageAt || conversation.updatedAt) }}</span>
+                                        <div class="conversation-time-stack">
+                                            <span>{{ shortDate(conversation.lastMessageAt || conversation.updatedAt) }}</span>
+                                            <em v-if="conversation.unreadCount">{{ conversation.unreadCount }}</em>
+                                        </div>
                                     </div>
-                                    <p>{{ conversation.lastMessagePreview || 'No message preview' }}</p>
+                                    <p>{{ conversationPreviewText(conversation) }}</p>
                                     <div class="chip-row">
                                         <span :class="['chip', conversation.status]">{{ conversation.status }}</span>
                                         <span class="chip">{{ conversation.leadStage }}</span>
@@ -609,7 +670,7 @@
                             <div class="avatar large">{{ initials(selectedCustomerName) }}</div>
                             <div>
                                 <h2>{{ selectedCustomerName }}</h2>
-                                <p>{{ selectedConversation.phone || selectedConversation.whatsappId }}<span v-if="selectedConversation.assignedAgent"> - {{ selectedConversation.assignedAgent }}</span></p>
+                                <p>{{ conversationDisplayId(selectedConversation) }}<span v-if="selectedConversation.assignedAgent"> - {{ selectedConversation.assignedAgent }}</span></p>
                             </div>
                         </div>
                         <div class="header-actions">
@@ -621,7 +682,7 @@
                             </button>
                             <button type="button" class="secondary-btn action-btn" @click="copySelectedPhone">
                                 <Icon name="copy" />
-                                <span>Copy Phone</span>
+                                <span>Copy ID</span>
                             </button>
                         </div>
                     </header>
@@ -631,6 +692,7 @@
                             <span :class="['chip', selectedConversation.status]">{{ selectedConversation.status }}</span>
                             <span class="chip">{{ selectedConversation.leadStage }}</span>
                             <span v-if="selectedConversation.lastInboundAt" class="chip">Last inbound {{ shortDate(selectedConversation.lastInboundAt) }}</span>
+                            <span :class="['chip', selectedConversationWindow.active ? 'open' : 'failed']">{{ selectedConversationWindowLabel }}</span>
                             <span v-if="notes.length" class="chip">{{ notes.length }} note{{ notes.length === 1 ? '' : 's' }}</span>
                         </div>
                         <div class="triage-grid inline-triage-grid">
@@ -655,34 +717,81 @@
                         </div>
                     </section>
 
-                    <details class="chat-context-drawer">
+                    <details class="chat-context-drawer" :open="selectedConversationWindow.requiresTemplate">
                         <summary>
                             <span>Templates and notes</span>
                             <small>{{ templatesFeatureDisabled ? 'Templates coming soon' : `${templates.length} templates` }} - {{ notes.length }} notes</small>
                         </summary>
                         <div class="chat-context-grid">
-                            <section class="detail-card template-send">
+                            <section class="detail-card template-send template-send-card">
                                 <div class="detail-card-title">
                                     <div>
                                         <h3>
                                             Template
                                             <em v-if="templatesFeatureDisabled" class="inline-coming-soon">Coming Soon</em>
                                         </h3>
-                                        <p>{{ templatesFeatureDisabled ? comingSoonFeatureMessage : `${templates.length} available` }}</p>
+                                        <p>{{ templatesFeatureDisabled ? comingSoonFeatureMessage : `${approvedTemplates.length} approved - ${draftTemplates.length} draft` }}</p>
                                     </div>
                                     <Icon name="templates" />
                                 </div>
-                                <select ref="templateSendSelectRef" v-model="templateSend.templateName" :disabled="templatesFeatureDisabled" @change="setTemplateSendFromSelection">
-                                    <option value="">Template</option>
-                                    <option v-for="template in templates" :key="template.id" :value="template.name">
-                                        {{ template.name }} ({{ template.language }})
-                                    </option>
-                                </select>
-                                <input v-model="templateSend.language" type="text" placeholder="en_US" :disabled="templatesFeatureDisabled" />
-                                <input v-model="templateSend.variablesText" type="text" placeholder="Variables, comma separated" :disabled="templatesFeatureDisabled" />
-                                <button type="button" class="secondary-btn" :disabled="!canSendSelectedTemplate || sendingTemplate" @click="sendSelectedTemplate">
-                                    {{ templatesFeatureDisabled ? 'Coming Soon' : 'Send Template' }}
-                                </button>
+                                <div class="template-send-fields">
+                                    <label class="template-select-field">
+                                        <span>Approved template</span>
+                                        <select ref="templateSendSelectRef" v-model="templateSend.templateId"
+                                            :disabled="templatesFeatureDisabled || !approvedTemplates.length" @change="setTemplateSendFromSelection">
+                                            <option value="">Choose template</option>
+                                            <option v-for="template in approvedTemplates" :key="template.id" :value="template.id"
+                                                :data-template-id="template.id" :data-template-name="template.name" :data-language="template.language">
+                                                {{ template.name }} ({{ template.language }})
+                                            </option>
+                                        </select>
+                                    </label>
+                                    <label>
+                                        <span>Language</span>
+                                        <input v-model="templateSend.language" type="text" placeholder="en_US" :disabled="templatesFeatureDisabled" />
+                                    </label>
+                                    <label class="template-variable-field">
+                                        <span>Variables</span>
+                                        <input v-model="templateSend.variablesText" type="text" placeholder="Variables, comma separated" :disabled="templatesFeatureDisabled" />
+                                    </label>
+                                </div>
+                                <div v-if="selectedTemplateSendNeedsHeaderImage" class="template-image-picker compact">
+                                    <input ref="templateSendHeaderImageInput" type="file" class="hidden" :accept="TEMPLATE_IMAGE_ACCEPT" @change="handleTemplateSendHeaderImageSelect" />
+                                    <Icon name="image" />
+                                    <span>
+                                        <strong>{{ templateImageLabel(templateSend.headerImage || templateDefaultHeaderImage(selectedTemplateSendTemplate), 'Header image needed') }}</strong>
+                                        <small :class="{ warning: templateImageSizeError(templateSend.headerImage) }">{{ templateImageMetaLabel(templateSend.headerImage || templateDefaultHeaderImage(selectedTemplateSendTemplate)) }}</small>
+                                    </span>
+                                    <div class="row-actions">
+                                        <button type="button" class="secondary-btn icon-btn" title="Choose image" @click="openTemplateSendHeaderImagePicker">
+                                            <Icon name="upload" />
+                                        </button>
+                                        <button type="button" class="secondary-btn icon-btn" title="Remove image" :disabled="!templateSend.headerImage" @click="clearTemplateSendHeaderImage">
+                                            <Icon name="x" />
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="template-preview-card">
+                                    <div>
+                                        <strong>{{ selectedTemplateSendTemplate?.name || 'Template preview' }}</strong>
+                                        <span>{{ selectedTemplateSendTemplate?.language || 'No language selected' }}</span>
+                                    </div>
+                                    <p>{{ templateSendPreview }}</p>
+                                    <small :class="['template-send-status', templateSendStatusTone]">
+                                        {{ templateSendReadinessLabel }}
+                                    </small>
+                                </div>
+                                <div class="template-send-actions">
+                                    <button type="button" class="secondary-btn action-btn" :disabled="syncingTemplates || templatesFeatureDisabled" @click="syncTemplatesFromMeta">
+                                        <Icon :name="syncingTemplates ? 'spinner' : 'refresh'" :spin="syncingTemplates" />
+                                        <span>{{ syncingTemplates ? 'Syncing...' : 'Sync Meta' }}</span>
+                                    </button>
+                                    <button type="button" class="primary-btn action-btn" :disabled="!canSendSelectedTemplate || sendingTemplate"
+                                        :title="templateSendDisabledReason" @click="sendSelectedTemplate">
+                                        <Icon :name="sendingTemplate ? 'spinner' : 'send'" :spin="sendingTemplate" />
+                                        <span>{{ templatesFeatureDisabled ? 'Coming Soon' : sendingTemplate ? 'Sending...' : 'Send Template' }}</span>
+                                    </button>
+                                </div>
                             </section>
 
                             <section class="detail-card team-notes">
@@ -714,8 +823,8 @@
                             <div ref="messageListRef" class="message-list">
                                 <div v-if="loadingMessages" class="empty-state">Loading messages...</div>
                                 <div v-else-if="!messages.length" class="empty-state">No messages in this conversation yet.</div>
-                                <div v-for="message in messages" v-else :key="message.id" :class="['message-bubble', message.direction]">
-                                    <div v-if="message.media" class="message-media">
+                                <div v-for="message in messages" v-else :key="message.id" :class="['message-bubble', message.direction, messageStatusTone(message), { 'api-accepted': isOutboundAccepted(message) }]">
+                                    <div v-if="shouldShowMessageMedia(message)" class="message-media">
                                         <img v-if="canPreviewImage(message)" :src="messageMediaUrl(message)" :alt="message.media.caption || message.media.filename || 'WhatsApp image'"
                                             @error="markMediaError(message)" />
                                         <video v-else-if="canPreviewVideo(message)" :src="messageMediaUrl(message)" controls preload="metadata"
@@ -732,13 +841,14 @@
                                             {{ message.media.filename || message.media.mimeType }}
                                         </small>
                                     </div>
-                                    <p v-if="displayMessageText(message)">{{ displayMessageText(message) }}</p>
+                                    <p v-if="displayMessageText(message)" :class="['message-copy', { 'status-only': isStatusOnlyMessageText(message) }]">{{ displayMessageText(message) }}</p>
                                     <div class="message-meta">
                                         <span>{{ shortDate(message.timestamp) }}</span>
                                         <span v-if="message.direction === 'outbound'" :class="['delivery-status', messageStatusTone(message)]">
                                             {{ messageStatusLabel(message) }}
                                         </span>
                                         <span v-if="message.error" class="failed">{{ message.error }}</span>
+                                        <span v-if="messageDeliveryReason(message)" class="delivery-reason">{{ messageDeliveryReason(message) }}</span>
                                     </div>
                                 </div>
                             </div>
@@ -833,18 +943,56 @@
                 </div>
             </div>
 
-            <div class="contact-editor">
-                <input v-model="contactForm.name" type="text" placeholder="Name" />
-                <input v-model="contactForm.phone" type="tel" placeholder="Phone" />
-                <select v-model="contactForm.leadStage">
-                    <option v-for="stage in leadStages" :key="stage" :value="stage">{{ stage }}</option>
-                </select>
-                <input v-model="contactForm.tagsText" type="text" placeholder="Tags" />
-                <input v-model="contactForm.followUpAt" type="date" />
-                <button type="button" class="primary-btn" @click="saveContact">
-                    {{ contactForm.id ? 'Update Contact' : 'Add Contact' }}
-                </button>
-                <button type="button" class="secondary-btn" @click="resetContactForm">Clear</button>
+            <div class="contact-overview-grid">
+                <article v-for="card in contactSummaryCards" :key="card.label" :class="['contact-overview-card', card.tone]">
+                    <span class="metric-icon"><Icon :name="card.icon" /></span>
+                    <div>
+                        <p>{{ card.label }}</p>
+                        <strong>{{ card.value }}</strong>
+                        <small>{{ card.detail }}</small>
+                    </div>
+                </article>
+            </div>
+
+            <div class="contact-studio">
+                <div class="contact-studio-copy">
+                    <span class="metric-icon"><Icon name="contacts" /></span>
+                    <div>
+                        <strong>{{ contactForm.id ? 'Edit contact profile' : 'Create contact profile' }}</strong>
+                        <small>Keep each record campaign-ready with stage, tags, and follow-up date.</small>
+                    </div>
+                </div>
+                <div class="contact-editor">
+                    <label>
+                        <span>Name</span>
+                        <input v-model="contactForm.name" type="text" placeholder="Customer name" />
+                    </label>
+                    <label>
+                        <span>Phone</span>
+                        <input v-model="contactForm.phone" type="tel" placeholder="201234567890" />
+                    </label>
+                    <label>
+                        <span>Stage</span>
+                        <select v-model="contactForm.leadStage">
+                            <option v-for="stage in leadStages" :key="stage" :value="stage">{{ stage }}</option>
+                        </select>
+                    </label>
+                    <label>
+                        <span>Tags</span>
+                        <input v-model="contactForm.tagsText" type="text" placeholder="vip, pricing, cairo" />
+                    </label>
+                    <label>
+                        <span>Follow-up</span>
+                        <input v-model="contactForm.followUpAt" type="date" />
+                    </label>
+                    <div class="contact-editor-actions">
+                        <button type="button" class="primary-btn action-btn" @click="saveContact">
+                            <Icon :name="contactForm.id ? 'check' : 'contacts'" />
+                            <span>{{ contactForm.id ? 'Update' : 'Add' }}</span>
+                        </button>
+                        <button type="button" class="secondary-btn" @click="resetContactForm">Clear</button>
+                    </div>
+                </div>
             </div>
 
             <div class="contact-filters">
@@ -860,7 +1008,11 @@
                 </button>
             </div>
 
-            <div v-if="!contacts.length" class="empty-state tall">No contacts yet.</div>
+            <div v-if="!contacts.length" class="empty-state tall polished-empty">
+                <Icon name="contacts" />
+                <strong>No contacts match this view</strong>
+                <small>Add a contact above, import a CSV/XLSX file, or clear filters to show the full CRM database.</small>
+            </div>
             <div v-else class="table-wrap">
                 <table>
                     <thead>
@@ -879,13 +1031,26 @@
                     <tbody>
                         <tr v-for="contact in contacts" :key="contact.id">
                             <td><input type="checkbox" :checked="selectedContactIds.includes(contact.id)" @change="toggleContact(contact.id)" /></td>
-                            <td>{{ contact.name || 'Unnamed' }}</td>
+                            <td>
+                                <div class="contact-person-cell">
+                                    <span class="avatar small">{{ initials(contact.name || contact.phone || contact.whatsappId) }}</span>
+                                    <div>
+                                        <strong>{{ contact.name || 'Unnamed' }}</strong>
+                                        <small>{{ contact.followUpAt ? `Follow-up ${shortDate(contact.followUpAt)}` : 'No follow-up set' }}</small>
+                                    </div>
+                                </div>
+                            </td>
                             <td>{{ contact.phone }}</td>
                             <td>{{ contact.whatsappId }}</td>
-                            <td>{{ (contact.tags || []).join(', ') }}</td>
-                            <td>{{ contact.source }}</td>
-                            <td>{{ contact.leadStage }}</td>
-                            <td>{{ shortDate(contact.lastMessageAt) }}</td>
+                            <td>
+                                <div class="table-chip-row">
+                                    <span v-for="tag in contact.tags || []" :key="`${contact.id}-${tag}`" class="chip">{{ tag }}</span>
+                                    <span v-if="!(contact.tags || []).length" class="muted-value">No tags</span>
+                                </div>
+                            </td>
+                            <td><span class="chip neutral">{{ contact.source || 'manual' }}</span></td>
+                            <td><span class="chip">{{ contact.leadStage || 'New' }}</span></td>
+                            <td>{{ shortDate(contact.lastMessageAt) || 'No messages' }}</td>
                             <td>
                                 <div class="row-actions">
                                     <button type="button" class="text-btn icon-text-btn" @click="editContact(contact)">
@@ -988,7 +1153,7 @@
                             <span>Approved template</span>
                             <select v-model="campaignForm.templateName" @change="setCampaignTemplateFromSelection">
                                 <option value="">Choose approved template</option>
-                                <option v-for="template in approvedTemplates" :key="template.id" :value="template.name">
+                                <option v-for="template in approvedTemplates" :key="template.id" :value="template.name" :data-template-id="template.id" :data-language="template.language">
                                     {{ template.name }} ({{ template.language }})
                                 </option>
                             </select>
@@ -1009,6 +1174,22 @@
                             <span>Variables</span>
                             <input v-model="campaignForm.variablesText" type="text" placeholder="{{name}}, {{phone}}" />
                         </label>
+                        <div v-if="selectedCampaignTemplateNeedsHeaderImage" class="template-image-picker span-2">
+                            <input ref="campaignTemplateImageInput" type="file" class="hidden" :accept="TEMPLATE_IMAGE_ACCEPT" @change="handleCampaignTemplateImageSelect" />
+                            <Icon name="image" />
+                            <span>
+                                <strong>{{ templateImageLabel(campaignForm.templateHeaderImage || templateDefaultHeaderImage(selectedCampaignTemplate), 'Header image needed') }}</strong>
+                                <small :class="{ warning: templateImageSizeError(campaignForm.templateHeaderImage) }">{{ templateImageMetaLabel(campaignForm.templateHeaderImage || templateDefaultHeaderImage(selectedCampaignTemplate)) }}</small>
+                            </span>
+                            <div class="row-actions">
+                                <button type="button" class="secondary-btn icon-btn" title="Choose image" @click="openCampaignTemplateImagePicker">
+                                    <Icon name="upload" />
+                                </button>
+                                <button type="button" class="secondary-btn icon-btn" title="Remove image" :disabled="!campaignForm.templateHeaderImage" @click="clearCampaignTemplateImage">
+                                    <Icon name="x" />
+                                </button>
+                            </div>
+                        </div>
                         <label v-if="campaignForm.mode === 'message'" class="span-2">
                             <span>Normal message</span>
                             <textarea v-model="campaignForm.messageBody" rows="4" placeholder="Write the campaign message. You can use {{name}} and {{phone}}."></textarea>
@@ -1181,6 +1362,7 @@
                                 </button>
                             </div>
                             <textarea
+                                ref="campaignManualAudienceInput"
                                 v-model="campaignManualAudience.text"
                                 class="manual-phone-input"
                                 rows="7"
@@ -1240,11 +1422,39 @@
                     </div>
                 </section>
 
+                <section class="campaign-workflow-section campaign-review-section">
+                    <div class="campaign-section-head">
+                        <span class="campaign-section-index">04</span>
+                        <div>
+                            <h3>Review Campaign</h3>
+                            <p>{{ campaignSubmitHint }}</p>
+                        </div>
+                    </div>
+
+                    <div class="campaign-review-panel">
+                        <div class="campaign-review-summary">
+                            <article v-for="item in campaignReviewItems" :key="item.label">
+                                <span>{{ item.label }}</span>
+                                <strong>{{ item.value }}</strong>
+                                <small>{{ item.detail }}</small>
+                            </article>
+                        </div>
+                        <div class="launch-checklist campaign-launch-checklist">
+                            <h3>Launch checklist</h3>
+                            <p v-for="item in campaignChecklist" :key="item.label" :class="{ done: item.done }">
+                                <Icon :name="item.done ? 'check' : 'alert'" />
+                                <span>{{ item.label }}</span>
+                            </p>
+                        </div>
+                    </div>
+                </section>
+
                 <div class="campaign-submit-wrap">
                     <button type="submit" class="primary-btn action-btn campaign-submit" :disabled="!canSubmitCampaignForm">
                         <Icon :name="creatingCampaign ? 'spinner' : campaignSubmitIcon" :spin="creatingCampaign" />
                         <span>{{ campaignSubmitLabel }}</span>
                     </button>
+                    <small>{{ campaignSubmitHint }}</small>
                 </div>
             </form>
 
@@ -1306,6 +1516,7 @@
                                     <div class="scheduled-card-subline">
                                         <span :class="['chip', campaignStatusClass(campaign)]">{{ campaignStatusLabel(campaign) }}</span>
                                         <p>{{ campaignContentSummary(campaign) }}</p>
+                                        <small v-if="campaignWaitingReason(campaign)" class="campaign-delivery-reason">{{ campaignWaitingReason(campaign) }}</small>
                                     </div>
                                 </div>
                             </div>
@@ -1344,7 +1555,7 @@
                             <p><span>Total</span><strong>{{ campaign.totals?.total || 0 }}</strong></p>
                             <p><span>Pending</span><strong>{{ campaignPendingCount(campaign) }}</strong></p>
                             <p><span>API accepted</span><strong>{{ campaignAcceptedCount(campaign) }}</strong></p>
-                            <p><span>WhatsApp sent</span><strong>{{ campaignConfirmedSentCount(campaign) }}</strong></p>
+                            <p><span>Confirmed</span><strong>{{ campaignConfirmedSentCount(campaign) }}</strong></p>
                             <p><span>Delivered/read</span><strong>{{ campaignDeliveredCount(campaign) }}</strong></p>
                             <p><span>Needs retry</span><strong>{{ campaignProblemCount(campaign) }}</strong></p>
                         </div>
@@ -1367,7 +1578,7 @@
                                 <span>{{ recipient.name || recipient.phone }}</span>
                                 <strong :class="['chip', recipient.status]">{{ campaignRecipientStatusLabel(recipient) }}</strong>
                                 <small>{{ shortDate(campaignRecipientStatusDate(recipient)) }}</small>
-                                <em v-if="recipient.error">{{ recipient.error }}</em>
+                                <em v-if="campaignRecipientReason(recipient)" :class="{ 'delivery-waiting': isCampaignRecipientWaitingReason(recipient) }">{{ campaignRecipientReason(recipient) }}</em>
                             </div>
                         </details>
                     </article>
@@ -1408,7 +1619,7 @@
                                 <p><span>Total</span><strong>{{ campaign.totals?.total || 0 }}</strong></p>
                                 <p><span>Pending</span><strong>{{ campaignPendingCount(campaign) }}</strong></p>
                                 <p><span>API accepted</span><strong>{{ campaignAcceptedCount(campaign) }}</strong></p>
-                                <p><span>WhatsApp sent</span><strong>{{ campaignConfirmedSentCount(campaign) }}</strong></p>
+                                <p><span>Confirmed</span><strong>{{ campaignConfirmedSentCount(campaign) }}</strong></p>
                                 <p><span>Delivered/read</span><strong>{{ campaignDeliveredCount(campaign) }}</strong></p>
                                 <p><span>Needs retry</span><strong>{{ campaignProblemCount(campaign) }}</strong></p>
                             </div>
@@ -1417,6 +1628,7 @@
                                 <p><span>Next send</span><strong>{{ nextCampaignLabel(campaign) }}</strong></p>
                                 <p><span>Pacing</span><strong>{{ formatInterval(campaign.intervalSeconds) }}</strong></p>
                             </div>
+                            <p v-if="campaignWaitingReason(campaign)" class="campaign-delivery-reason">{{ campaignWaitingReason(campaign) }}</p>
                             <div class="row-actions campaign-actions">
                                 <button type="button" class="secondary-btn action-btn" :disabled="!canRunCampaign(campaign) || campaignRunBusy(campaign)" @click="runCampaignNow(campaign)">
                                     <Icon :name="campaignActionId === campaign.id ? 'spinner' : 'play'" :spin="campaignActionId === campaign.id" />
@@ -1433,7 +1645,7 @@
                                     <span>{{ recipient.name || recipient.phone }}</span>
                                     <strong :class="['chip', recipient.status]">{{ campaignRecipientStatusLabel(recipient) }}</strong>
                                     <small>{{ shortDate(campaignRecipientStatusDate(recipient)) }}</small>
-                                    <em v-if="recipient.error">{{ recipient.error }}</em>
+                                    <em v-if="campaignRecipientReason(recipient)" :class="{ 'delivery-waiting': isCampaignRecipientWaitingReason(recipient) }">{{ campaignRecipientReason(recipient) }}</em>
                                 </div>
                             </details>
                         </article>
@@ -1476,9 +1688,23 @@
                             <h2>Template Library</h2>
                             <p>{{ `${approvedTemplates.length} approved - ${draftTemplates.length} drafts` }}</p>
                         </div>
-                        <button type="button" class="secondary-btn icon-btn" title="Refresh templates" @click="loadTemplates">
-                            <Icon name="refresh" />
-                        </button>
+                        <div class="row-actions">
+                            <button type="button" class="secondary-btn action-btn" :disabled="syncingTemplates" @click="syncTemplatesFromMeta">
+                                <Icon :name="syncingTemplates ? 'spinner' : 'cloud'" :spin="syncingTemplates" />
+                                <span>{{ syncingTemplates ? 'Syncing...' : 'Sync Meta' }}</span>
+                            </button>
+                            <button type="button" class="secondary-btn icon-btn" title="Refresh templates" @click="loadTemplates">
+                                <Icon name="refresh" />
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="template-library-alert">
+                        <Icon name="check" />
+                        <span>
+                            <strong>{{ approvedTemplates.length }} approved template{{ approvedTemplates.length === 1 ? '' : 's' }} ready</strong>
+                            <small>{{ filteredTemplates.length }} visible - {{ templateLanguageCount }} language{{ templateLanguageCount === 1 ? '' : 's' }}</small>
+                        </span>
                     </div>
 
                     <div class="template-stats">
@@ -1503,7 +1729,8 @@
                         <div class="template-meta">
                             <span>{{ template.language }}</span>
                             <span>{{ template.category }}</span>
-                            <span>{{ template.localDraft ? 'local draft' : 'Meta approved' }}</span>
+                            <span v-if="templateHasImageHeader(template)">Image header</span>
+                            <span>{{ templateMetaStateLabel(template) }}</span>
                         </div>
                         <div class="template-variables">
                             <span v-if="!(template.variables || []).length">No variables</span>
@@ -1525,6 +1752,7 @@
                     <div class="template-form-header">
                         <div>
                             <h3>{{ templateForm.id ? 'Edit Template' : 'New Template' }}</h3>
+                            <p>{{ templateForm.id ? 'Update the local record and keep the Meta approval state clear.' : 'Create a local template record before sending or submitting it to Meta.' }}</p>
                         </div>
                         <button v-if="templateForm.id" type="button" class="secondary-btn icon-btn" title="New template" @click="resetTemplateForm">
                             <Icon name="x" />
@@ -1536,6 +1764,14 @@
                         <button v-for="preset in templatePresets" :key="preset.id" type="button" class="text-btn" @click="applyTemplatePreset(preset)">
                             {{ preset.label }}
                         </button>
+                    </div>
+
+                    <div class="template-form-guidance">
+                        <Icon name="templates" />
+                        <span>
+                            <strong>{{ templateForm.status === 'approved' ? 'Approved template' : 'Draft template' }}</strong>
+                            <small>{{ templateBodyVariableCount }} body variable{{ templateBodyVariableCount === 1 ? '' : 's' }} detected - {{ templateBodyCharacters }} / {{ WHATSAPP_TEMPLATE_BODY_MAX_CHARS }} characters</small>
+                        </span>
                     </div>
 
                     <label>
@@ -1555,6 +1791,31 @@
                                 <option value="authentication">Authentication</option>
                             </select>
                         </label>
+                    </div>
+                    <div class="template-form-row">
+                        <label>
+                            <span>Header</span>
+                            <select v-model="templateForm.headerType">
+                                <option value="none">None</option>
+                                <option value="image">Image</option>
+                            </select>
+                        </label>
+                        <div v-if="templateForm.headerType === 'image'" class="template-image-picker">
+                            <input ref="templateHeaderImageInput" type="file" class="hidden" :accept="TEMPLATE_IMAGE_ACCEPT" @change="handleTemplateFormHeaderImageSelect" />
+                            <Icon name="image" />
+                            <span>
+                                <strong>{{ templateImageLabel(templateForm.headerImage, 'No default image') }}</strong>
+                                <small :class="{ warning: templateImageSizeError(templateForm.headerImage) }">{{ templateImageMetaLabel(templateForm.headerImage) }}</small>
+                            </span>
+                            <div class="row-actions">
+                                <button type="button" class="secondary-btn icon-btn" title="Choose image" @click="openTemplateFormHeaderImagePicker">
+                                    <Icon name="upload" />
+                                </button>
+                                <button type="button" class="secondary-btn icon-btn" title="Remove image" :disabled="!templateForm.headerImage" @click="clearTemplateFormHeaderImage">
+                                    <Icon name="x" />
+                                </button>
+                            </div>
+                        </div>
                     </div>
                     <label class="check-row">
                         <input
@@ -1585,11 +1846,15 @@
                         <div class="whatsapp-preview-bubble">
                             {{ templatePreviewBody }}
                         </div>
-                        <p>{{ templateBodyVariableCount }} body variable{{ templateBodyVariableCount === 1 ? '' : 's' }} - {{ normalizedTemplateVariableLabels.length }} value{{ normalizedTemplateVariableLabels.length === 1 ? '' : 's' }}</p>
+                        <p>{{ templateBodyVariableCount }} body variable{{ templateBodyVariableCount === 1 ? '' : 's' }} - {{ normalizedTemplateVariableLabels.length }} value{{ normalizedTemplateVariableLabels.length === 1 ? '' : 's' }} - {{ templateBodyCharacters }} / {{ WHATSAPP_TEMPLATE_BODY_MAX_CHARS }} characters</p>
                     </div>
 
                     <div class="template-form-actions">
                         <button type="button" class="secondary-btn" @click="resetTemplateForm">Clear</button>
+                        <button type="button" class="secondary-btn action-btn" :disabled="submittingTemplate || templateForm.category === 'authentication' || !templateForm.name.trim() || !templateForm.body.trim()" @click="submitTemplateToMeta">
+                            <Icon :name="submittingTemplate ? 'spinner' : 'cloud'" :spin="submittingTemplate" />
+                            <span>{{ submittingTemplate ? 'Submitting...' : 'Submit to Meta' }}</span>
+                        </button>
                         <button type="submit" class="primary-btn">{{ templateForm.id ? 'Update Template' : 'Save Template' }}</button>
                     </div>
                     </fieldset>
@@ -1649,7 +1914,7 @@
         </section>
 
         <section v-if="activeTab === 'analytics'" class="panel">
-            <div class="section-toolbar">
+            <div class="section-toolbar analytics-toolbar">
                 <div>
                     <h2>Analytics</h2>
                     <p>Message metrics from saved WhatsApp CRM data.</p>
@@ -1659,10 +1924,25 @@
                     <input v-model="analyticsFilters.to" type="date" @change="loadAnalytics" />
                 </div>
             </div>
-            <div class="analytics-grid">
-                <article v-for="card in analyticsCards" :key="card.label" class="analytics-card">
-                    <span>{{ card.label }}</span>
-                    <strong>{{ card.value }}</strong>
+
+            <div class="analytics-command-center">
+                <article v-for="card in analyticsCards" :key="card.label" :class="['analytics-card', card.tone]">
+                    <span class="metric-icon"><Icon :name="card.icon" /></span>
+                    <div>
+                        <p>{{ card.label }}</p>
+                        <strong>{{ card.value }}</strong>
+                        <small>{{ card.detail }}</small>
+                    </div>
+                </article>
+            </div>
+
+            <div class="analytics-insight-grid">
+                <article v-for="card in analyticsInsightCards" :key="card.label" :class="['analytics-insight-card', card.tone]">
+                    <div>
+                        <span>{{ card.label }}</span>
+                        <strong>{{ card.value }}</strong>
+                    </div>
+                    <p>{{ card.detail }}</p>
                 </article>
             </div>
         </section>
@@ -1788,6 +2068,7 @@
 <script setup>
 import { computed, h, isRef, nextTick, onMounted, onUnmounted, reactive, ref, toRaw, unref, watch } from "vue";
 import * as XLSX from "xlsx";
+import { getTrialContext } from "../services/trialUsageService";
 
 const iconPaths = {
     message: ["M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"],
@@ -1873,13 +2154,41 @@ const tabs = [
     { id: "limits", label: "Limits", icon: "gauge" },
 ];
 const whatsappCrmFeatureFlags = Object.freeze({
-    templates: false,
+    templates: true,
     automation: false,
 });
-const comingSoonFeatureMessage = "Coming soon. This feature is temporarily disabled while we update it and will be reactivated later.";
+const comingSoonFeatureMessage = "Reserved for the next client release while approval workflow, safeguards, and audit controls are finalized.";
 const templatesFeatureDisabled = !whatsappCrmFeatureFlags.templates;
 const automationFeatureDisabled = !whatsappCrmFeatureFlags.automation;
 const defaultCampaignMode = templatesFeatureDisabled ? "message" : "template";
+const CUSTOMER_SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
+const NORMAL_MESSAGE_WINDOW_CLOSED_MESSAGE = "Use an approved template first. Normal WhatsApp messages work only within 24 hours of the customer's last message.";
+const WHATSAPP_TEMPLATE_BODY_MAX_CHARS = 1024;
+const templateLanguageAliases = new Map([
+    ["english", "en_US"],
+    ["english_us", "en_US"],
+    ["english_usa", "en_US"],
+    ["english_united_states", "en_US"],
+    ["en_us", "en_US"],
+    ["english_uk", "en_GB"],
+    ["english_gb", "en_GB"],
+    ["english_united_kingdom", "en_GB"],
+    ["en_gb", "en_GB"],
+    ["arabic", "ar"],
+    ["malay", "ms"],
+    ["bahasa_melayu", "ms"],
+    ["indonesian", "id"],
+    ["spanish", "es"],
+    ["french", "fr"],
+    ["german", "de"],
+    ["portuguese", "pt_BR"],
+    ["portuguese_brazil", "pt_BR"],
+    ["hindi", "hi"],
+    ["turkish", "tr"],
+    ["russian", "ru"],
+    ["chinese_simplified", "zh_CN"],
+    ["chinese_traditional", "zh_TW"],
+]);
 
 function isComingSoonFeature(featureId) {
     return Boolean(
@@ -1889,7 +2198,7 @@ function isComingSoonFeature(featureId) {
 }
 
 function setComingSoonNotice(featureName) {
-    setNotice(`${featureName} are coming soon. This functionality is temporarily disabled while we update it.`, "error");
+    setNotice(`${featureName} are reserved for the next client release while approval safeguards are finalized.`, "warning");
 }
 
 function selectTab(tabId) {
@@ -1906,27 +2215,35 @@ const campaignModeOptions = [
 const tabDetails = {
     setup: {
         title: "Connection Setup",
+        subtitle: "Connect Meta Cloud API, webhooks, business profile identity, and test delivery before handing the workspace to a team.",
     },
     inbox: {
         title: "Team Inbox",
+        subtitle: "Manage live conversations, assignment, triage, replies, templates, and internal notes.",
     },
     contacts: {
         title: "Contact Database",
+        subtitle: "Maintain a clean customer list with stages, tags, follow-ups, imports, exports, and one-click chat handoff.",
     },
     campaigns: {
         title: "Campaign Manager",
+        subtitle: "Build campaigns from saved contacts, typed numbers, or spreadsheets with validation and pacing controls.",
     },
     templates: {
         title: "Template Library",
+        subtitle: "Sync, review, and prepare approved Meta templates for compliant customer outreach.",
     },
     automation: {
         title: "Automation Rules",
+        subtitle: "Prepare controlled auto-replies and safeguards for inbound customer workflows.",
     },
     analytics: {
         title: "CRM Analytics",
+        subtitle: "Track inbox load, conversation quality, contact growth, and delivery outcomes from saved CRM data.",
     },
     limits: {
         title: "API Limits",
+        subtitle: "Review Meta account health, usage headers, messaging limits, quality signals, and local send volume.",
     },
 };
 const leadStages = ["New", "Interested", "Follow Up", "Won", "Lost"];
@@ -1998,7 +2315,9 @@ const CAMPAIGN_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 const CAMPAIGN_VIDEO_MAX_BYTES = 16 * 1024 * 1024;
 const CAMPAIGN_DOCUMENT_MAX_BYTES = 100 * 1024 * 1024;
 const WHATSAPP_MEDIA_ACCEPT = "image/jpeg,image/png,video/mp4,video/3gpp,application/pdf,application/msword,application/vnd.ms-excel,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/zip,text/plain,text/csv,.jpg,.jpeg,.png,.mp4,.3gp,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.zip";
+const TEMPLATE_IMAGE_ACCEPT = "image/jpeg,image/png,.jpg,.jpeg,.png";
 const CAMPAIGN_PHONE_CANDIDATE_REGEX = /(?:\+|00)?[\d\u0660-\u0669\u06f0-\u06f9][\d\u0660-\u0669\u06f0-\u06f9\s().-]{5,}[\d\u0660-\u0669\u06f0-\u06f9]/g;
+const META_TEMPLATE_NAME_PATTERN = /^[a-z][a-z0-9_]*$/;
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "whatsappCrmSidebarCollapsed";
 const NOTIFICATION_SOUND_STORAGE_KEY = "whatsappCrmNotificationSound";
@@ -2035,6 +2354,7 @@ const isSidebarCollapsed = ref(getInitialSidebarCollapsed());
 const notificationSoundEnabled = ref(getInitialNotificationSoundEnabled());
 const activeTab = ref("inbox");
 const activeTabTitle = computed(() => tabDetails[activeTab.value]?.title || "WhatsApp CRM");
+const activeTabSubtitle = computed(() => tabDetails[activeTab.value]?.subtitle || "Operate WhatsApp conversations from one professional workspace.");
 const settings = ref(null);
 const notice = reactive({ text: "", type: "success" });
 const savingSettings = ref(false);
@@ -2049,6 +2369,8 @@ const startingNgrokTunnel = ref(false);
 const stoppingNgrokTunnel = ref(false);
 const editingAccountName = ref(false);
 const savingAccountName = ref(false);
+const syncingTemplates = ref(false);
+const submittingTemplate = ref(false);
 
 const cloudForm = reactive({
     apiVersion: "v26.0",
@@ -2090,9 +2412,11 @@ const quickChat = reactive({
     followUpAt: "",
     tagsText: "",
     message: "",
+    templateId: "",
     templateName: "",
     templateLanguage: "en_US",
     templateVariablesText: "",
+    templateHeaderImage: null,
 });
 const startingChat = ref(false);
 
@@ -2107,9 +2431,12 @@ const bulkMediaFiles = ref([]);
 const noteText = ref("");
 const composerInputRef = ref(null);
 const templateSendSelectRef = ref(null);
+const templateSendHeaderImageInput = ref(null);
+const quickChatTemplateImageInput = ref(null);
 const bulkMediaInput = ref(null);
 const replyMediaInput = ref(null);
 const profilePhotoInput = ref(null);
+const templateHeaderImageInput = ref(null);
 const accountNameInput = ref(null);
 const replyMedia = ref(null);
 const replyMediaPreviewUrl = ref("");
@@ -2142,9 +2469,11 @@ const conversationPatch = reactive({
     followUpAt: "",
 });
 const templateSend = reactive({
+    templateId: "",
     templateName: "",
     language: "en_US",
     variablesText: "",
+    headerImage: null,
 });
 
 const contacts = ref([]);
@@ -2174,7 +2503,9 @@ const templateForm = reactive({
     name: "",
     language: "en_US",
     category: "marketing",
-    status: "approved",
+    status: "draft",
+    headerType: "none",
+    headerImage: null,
     body: "",
     variablesText: "",
 });
@@ -2191,7 +2522,9 @@ const campaignCancelingId = ref("");
 const campaignRemovingId = ref("");
 const campaignContactSearch = ref("");
 const campaignImportInput = ref(null);
+const campaignManualAudienceInput = ref(null);
 const campaignMediaInput = ref(null);
+const campaignTemplateImageInput = ref(null);
 const campaignImportDragging = ref(false);
 const campaignImportFileName = ref("");
 const campaignImportRows = ref([]);
@@ -2207,6 +2540,7 @@ const campaignForm = reactive({
     templateName: "",
     language: "en_US",
     variablesText: "",
+    templateHeaderImage: null,
     messageBody: "",
     mediaFiles: [],
     startAt: defaultCampaignStart(),
@@ -2239,6 +2573,24 @@ const selectedConversation = computed(() =>
     conversations.value.find((conversation) => conversation.id === selectedConversationId.value) || null
 );
 
+const selectedConversationWindow = computed(() =>
+    customerServiceWindowState(selectedConversation.value)
+);
+
+const selectedConversationCanUseNormalMessages = computed(() =>
+    Boolean(selectedConversation.value && selectedConversationWindow.value.active)
+);
+
+const selectedConversationWindowLabel = computed(() => {
+    if (!selectedConversation.value) return "";
+    if (selectedConversationWindow.value.active) {
+        return selectedConversationWindow.value.expiresAt
+            ? `Normal replies until ${shortDate(selectedConversationWindow.value.expiresAt)}`
+            : "Normal replies open";
+    }
+    return "Template required";
+});
+
 const connectionLabel = computed(() => {
     if (settings.value?.mode && settings.value.mode !== "cloud_api") return "Cloud API setup required";
     const status = settings.value?.connectionStatus || "not_connected";
@@ -2265,6 +2617,23 @@ const whatsappApiBaseUrl = computed(() => {
     } catch (_) {
         return "http://127.0.0.1:28783";
     }
+});
+
+const savedMetaAppId = computed(() =>
+    cleanDisplayText(settings.value?.cloud?.metaAppId)
+);
+
+const formMetaAppId = computed(() =>
+    cleanDisplayText(cloudForm.metaAppId)
+);
+
+const effectiveMetaAppId = computed(() =>
+    formMetaAppId.value || savedMetaAppId.value
+);
+
+const metaAppIdStatusLabel = computed(() => {
+    if (formMetaAppId.value && formMetaAppId.value !== savedMetaAppId.value) return "Unsaved";
+    return configuredLabel(Boolean(savedMetaAppId.value), settings.value?.cloud?.metaAppIdSource);
 });
 
 const businessProfilePhotoUrl = computed(() =>
@@ -2325,6 +2694,7 @@ const composerDisabledReason = computed(() => {
     if (!selectedConversation.value) return "";
     if (settings.value?.mode !== "cloud_api") return "Connect WhatsApp Cloud API to send from this app.";
     if (settings.value?.connectionStatus !== "connected") return "WhatsApp Cloud API is not connected.";
+    if (!selectedConversationCanUseNormalMessages.value) return NORMAL_MESSAGE_WINDOW_CLOSED_MESSAGE;
     return "";
 });
 
@@ -2354,13 +2724,51 @@ const canSendReply = computed(() =>
     )
 );
 
-const canSendSelectedTemplate = computed(() =>
+const selectedTemplateSendTemplate = computed(() =>
+    findTemplateById(templateSend.templateId, approvedTemplates.value) ||
+    findTemplateByNameLanguage(templateSend.templateName, templateSend.language, approvedTemplates.value)
+);
+
+const templateSendVariableValues = computed(() => splitComma(templateSend.variablesText));
+
+const selectedTemplateSendVariableCount = computed(() =>
+    expectedTemplateVariableCount(selectedTemplateSendTemplate.value || {})
+);
+
+const templateSendVariableMismatch = computed(() =>
     Boolean(
-        !templatesFeatureDisabled &&
-        selectedConversation.value &&
-        canUseInAppMessaging.value &&
-        templateSend.templateName
+        selectedTemplateSendTemplate.value &&
+        selectedTemplateSendVariableCount.value !== templateSendVariableValues.value.length
     )
+);
+
+const selectedTemplateSendNeedsHeaderImage = computed(() =>
+    templateHasImageHeader(selectedTemplateSendTemplate.value)
+);
+
+const templateSendHeaderImageReady = computed(() =>
+    !selectedTemplateSendNeedsHeaderImage.value ||
+    Boolean(templateSend.headerImage || templateDefaultHeaderImage(selectedTemplateSendTemplate.value))
+);
+
+const templateSendDisabledReason = computed(() => {
+    if (templatesFeatureDisabled) return "Templates are coming soon.";
+    if (!selectedConversation.value) return "Select a conversation first.";
+    if (!canUseInAppMessaging.value) return "Connect WhatsApp Cloud API to send templates.";
+    if (!selectedTemplateSendTemplate.value) return "Choose an approved Meta template.";
+    if (!isTemplateApproved(selectedTemplateSendTemplate.value)) return "Choose a template marked approved.";
+    if (!templateSendHeaderImageReady.value) return "Select the image for this template header.";
+    if (templateImageSizeError(templateSend.headerImage)) return templateImageSizeError(templateSend.headerImage);
+    if (templateSendVariableMismatch.value) {
+        const expected = selectedTemplateSendVariableCount.value;
+        const provided = templateSendVariableValues.value.length;
+        return `This template needs ${expected} variable${expected === 1 ? "" : "s"}; ${provided} provided.`;
+    }
+    return "";
+});
+
+const canSendSelectedTemplate = computed(() =>
+    !templateSendDisabledReason.value
 );
 
 const selectedBulkConversations = computed(() =>
@@ -2410,28 +2818,161 @@ const bulkSendStatusLabel = computed(() => {
         : `${targetLabel} ready`;
 });
 
-const canSendQuickChatTemplate = computed(() =>
+const selectedQuickChatTemplate = computed(() =>
+    findTemplateById(quickChat.templateId, approvedTemplates.value) ||
+    findTemplateByNameLanguage(quickChat.templateName, quickChat.templateLanguage, approvedTemplates.value)
+);
+
+const quickChatTemplateVariableValues = computed(() => splitComma(quickChat.templateVariablesText));
+
+const selectedQuickChatTemplateVariableCount = computed(() =>
+    expectedTemplateVariableCount(selectedQuickChatTemplate.value || {})
+);
+
+const quickChatTemplateVariableMismatch = computed(() =>
     Boolean(
-        !templatesFeatureDisabled &&
-        normalizePhone(quickChat.phone) &&
-        canUseInAppMessaging.value &&
-        isTemplateApproved(templates.value.find((template) => template.name === quickChat.templateName))
+        selectedQuickChatTemplate.value &&
+        selectedQuickChatTemplateVariableCount.value !== quickChatTemplateVariableValues.value.length
     )
+);
+
+const selectedQuickChatTemplateNeedsHeaderImage = computed(() =>
+    templateHasImageHeader(selectedQuickChatTemplate.value)
+);
+
+const quickChatTemplateHeaderImageReady = computed(() =>
+    !selectedQuickChatTemplateNeedsHeaderImage.value ||
+    Boolean(quickChat.templateHeaderImage || templateDefaultHeaderImage(selectedQuickChatTemplate.value))
+);
+
+const quickChatTemplateDisabledReason = computed(() => {
+    if (templatesFeatureDisabled) return "Templates are coming soon.";
+    if (!normalizePhone(quickChat.phone)) return "Enter a valid WhatsApp phone number.";
+    if (!canUseInAppMessaging.value) return "Connect WhatsApp Cloud API to send templates.";
+    if (!selectedQuickChatTemplate.value) return "Choose an approved Meta template.";
+    if (!isTemplateApproved(selectedQuickChatTemplate.value)) return "Choose a template marked approved.";
+    if (!quickChatTemplateHeaderImageReady.value) return "Select the image for this template header.";
+    if (templateImageSizeError(quickChat.templateHeaderImage)) return templateImageSizeError(quickChat.templateHeaderImage);
+    if (quickChatTemplateVariableMismatch.value) {
+        const expected = selectedQuickChatTemplateVariableCount.value;
+        const provided = quickChatTemplateVariableValues.value.length;
+        return `This template needs ${expected} variable${expected === 1 ? "" : "s"}; ${provided} provided.`;
+    }
+    return "";
+});
+
+const canSendQuickChatTemplate = computed(() =>
+    !quickChatTemplateDisabledReason.value
 );
 
 const allContactsSelected = computed(() =>
     contacts.value.length > 0 && contacts.value.every((contact) => selectedContactIds.value.includes(contact.id))
 );
 
-const analyticsCards = computed(() => [
-    { label: "Total conversations", value: analytics.value.totalConversations || 0 },
-    { label: "Open conversations", value: analytics.value.openConversations || 0 },
-    { label: "Unread conversations", value: analytics.value.unreadConversations || 0 },
-    { label: "New contacts", value: analytics.value.newContacts || 0 },
-    { label: "Messages sent", value: analytics.value.messagesSent || 0 },
-    { label: "Messages received", value: analytics.value.messagesReceived || 0 },
-    { label: "Failed messages", value: analytics.value.failedMessages || 0 },
-]);
+const contactSummaryCards = computed(() => {
+    const contactPool = allContacts.value.length ? allContacts.value : contacts.value;
+    const reachableContacts = contactPool.filter((contact) =>
+        normalizePhone(contact.phone || contact.whatsappId)
+    ).length;
+    const taggedContacts = contactPool.filter((contact) =>
+        Array.isArray(contact.tags) && contact.tags.length
+    ).length;
+    const dueFollowUps = contactPool.filter((contact) => {
+        const followUpTime = Date.parse(contact.followUpAt || "");
+        return Number.isFinite(followUpTime) && followUpTime <= Date.now();
+    }).length;
+
+    return [
+        {
+            label: "Total contacts",
+            value: formatApiNumber(contactPool.length),
+            detail: `${formatApiNumber(contacts.value.length)} shown in this view`,
+            icon: "contacts",
+            tone: "primary",
+        },
+        {
+            label: "Reachable",
+            value: formatApiNumber(reachableContacts),
+            detail: "Phone or WhatsApp ID saved",
+            icon: "phone",
+            tone: "success",
+        },
+        {
+            label: "Follow-ups due",
+            value: formatApiNumber(dueFollowUps),
+            detail: dueFollowUps ? "Needs team attention" : "No overdue follow-ups",
+            icon: "calendar",
+            tone: dueFollowUps ? "warning" : "neutral",
+        },
+        {
+            label: "Segmented",
+            value: formatApiNumber(taggedContacts),
+            detail: `${formatApiNumber(selectedContactIds.value.length)} selected now`,
+            icon: "folder-open",
+            tone: "blue",
+        },
+    ];
+});
+
+const analyticsCards = computed(() => {
+    const data = analytics.value || {};
+    const total = Number(data.totalConversations || 0);
+    const open = Number(data.openConversations || 0);
+    const unread = Number(data.unreadConversations || 0);
+    const sent = Number(data.messagesSent || 0);
+    const received = Number(data.messagesReceived || 0);
+    const failed = Number(data.failedMessages || 0);
+
+    return [
+        { label: "Total conversations", value: formatApiNumber(total), detail: `${formatApiNumber(open)} open now`, icon: "message", tone: "primary" },
+        { label: "Open conversations", value: formatApiNumber(open), detail: "Active customer threads", icon: "inbox", tone: open ? "success" : "neutral" },
+        { label: "Unread conversations", value: formatApiNumber(unread), detail: unread ? "Waiting for team response" : "Inbox is clear", icon: "bell", tone: unread ? "warning" : "success" },
+        { label: "New contacts", value: formatApiNumber(data.newContacts || 0), detail: "Added during the selected window", icon: "contacts", tone: "blue" },
+        { label: "API accepted", value: formatApiNumber(sent), detail: "Outbound messages accepted", icon: "send", tone: "success" },
+        { label: "Messages received", value: formatApiNumber(received), detail: "Inbound customer messages", icon: "inbox", tone: "primary" },
+        { label: "Failed messages", value: formatApiNumber(failed), detail: failed ? "Review delivery issues" : "No failures recorded", icon: "alert", tone: failed ? "danger" : "neutral" },
+    ];
+});
+
+const analyticsInsightCards = computed(() => {
+    const data = analytics.value || {};
+    const total = Number(data.totalConversations || 0);
+    const open = Number(data.openConversations || 0);
+    const unread = Number(data.unreadConversations || 0);
+    const sent = Number(data.messagesSent || 0);
+    const failed = Number(data.failedMessages || 0);
+    const queue = scheduledCampaigns.value.length;
+    const unreadRate = total ? Math.round((unread / total) * 100) : 0;
+    const openRate = total ? Math.round((open / total) * 100) : 0;
+    const failureRate = sent ? Math.round((failed / sent) * 100) : 0;
+
+    return [
+        {
+            label: "Inbox pressure",
+            value: `${unreadRate}% unread`,
+            detail: total ? `${formatApiNumber(unread)} of ${formatApiNumber(total)} conversations need review.` : "No conversation volume in this window yet.",
+            tone: unread ? "warning" : "success",
+        },
+        {
+            label: "Pipeline state",
+            value: `${openRate}% open`,
+            detail: open ? `${formatApiNumber(open)} active threads are still in motion.` : "No open threads are currently waiting in the CRM.",
+            tone: open ? "primary" : "neutral",
+        },
+        {
+            label: "Delivery health",
+            value: `${failureRate}% failed`,
+            detail: failed ? `${formatApiNumber(failed)} outbound messages need delivery review.` : "Outbound delivery has no recorded failures.",
+            tone: failed ? "danger" : "success",
+        },
+        {
+            label: "Campaign queue",
+            value: formatApiNumber(queue),
+            detail: queue ? `${formatApiNumber(scheduledCampaignRecipientCount.value)} recipients waiting in scheduled campaigns.` : "No scheduled campaign backlog.",
+            tone: queue ? "primary" : "neutral",
+        },
+    ];
+});
 
 const LIMIT_PARAMETER_LABELS = {
     messagingLimit: "Messaging limit tier",
@@ -2740,6 +3281,10 @@ const templateStatsCards = computed(() => {
     ];
 });
 
+const templateLanguageCount = computed(() =>
+    new Set(templates.value.map((template) => cleanDisplayText(template.language)).filter(Boolean)).size
+);
+
 const filteredTemplates = computed(() => {
     const search = templateSearch.value.trim().toLowerCase();
     if (!search) return templates.value;
@@ -2755,10 +3300,46 @@ const filteredTemplates = computed(() => {
     );
 });
 
+const templateSendReadinessLabel = computed(() => {
+    if (templateSendDisabledReason.value) return templateSendDisabledReason.value;
+    const count = selectedTemplateSendVariableCount.value;
+    return count
+        ? `Ready with ${count} variable${count === 1 ? "" : "s"}.`
+        : "Ready to send without variables.";
+});
+
+const templateSendStatusTone = computed(() =>
+    templateSendDisabledReason.value ? "warning" : "ready"
+);
+
+const templateSendPreview = computed(() =>
+    renderTemplatePreview(
+        selectedTemplateSendTemplate.value?.body || "",
+        templateSendVariableValues.value,
+        "Choose a template to preview the message."
+    )
+);
+
+const quickChatTemplateReadinessLabel = computed(() => {
+    if (quickChatTemplateDisabledReason.value) return quickChatTemplateDisabledReason.value;
+    const count = selectedQuickChatTemplateVariableCount.value;
+    return count
+        ? `Ready with ${count} variable${count === 1 ? "" : "s"}.`
+        : "Ready to send without variables.";
+});
+
 const templateVariableLabels = computed(() => splitComma(templateForm.variablesText));
 
 const templateBodyVariableCount = computed(() =>
     templateBodyParameterCount(templateForm.body)
+);
+
+const templateBodyCharacters = computed(() =>
+    templateBodyCharacterCount(templateForm.body)
+);
+
+const normalizedTemplateLanguage = computed(() =>
+    normalizeTemplateLanguageInput(templateForm.language || "en_US")
 );
 
 const normalizedTemplateVariableLabels = computed(() =>
@@ -2767,15 +3348,38 @@ const normalizedTemplateVariableLabels = computed(() =>
 
 const templateFormWarnings = computed(() => {
     const warnings = [];
+    if (templateBodyCharacters.value > WHATSAPP_TEMPLATE_BODY_MAX_CHARS) {
+        warnings.push(`Template body is ${templateBodyCharacters.value} characters. Keep it at ${WHATSAPP_TEMPLATE_BODY_MAX_CHARS} or less before sending it to Meta.`);
+    }
+    if (templateForm.language.trim() && !isValidMetaTemplateLanguageCode(templateForm.language)) {
+        warnings.push("Use a Meta language code such as en_US.");
+    }
     if (templateBodyVariableCount.value && templateVariableLabels.value.length > templateBodyVariableCount.value) {
         warnings.push("Extra variable labels will be ignored.");
     }
     if (templateBodyVariableCount.value && templateVariableLabels.value.length < templateBodyVariableCount.value) {
         warnings.push("Missing variable labels will be filled automatically.");
     }
+    if (templateForm.name.trim() && !isValidMetaTemplateName(templateForm.name)) {
+        warnings.push("Meta template names start with a lowercase letter and use lowercase letters, numbers, and underscores only.");
+    }
     if (templateForm.status === "approved" && (!templateForm.name.trim() || !templateForm.body.trim())) {
         warnings.push("Approved templates need a Meta template name and body.");
     }
+    if (templateForm.category === "authentication") {
+        warnings.push("Authentication templates use Meta's fixed OTP format and cannot be submitted from this text-body form yet.");
+    }
+    if (templateForm.headerType === "image" && !effectiveMetaAppId.value) {
+        warnings.push("Meta App ID is required before submitting image header templates to Meta.");
+    }
+    if (templateForm.headerType === "image" && formMetaAppId.value && formMetaAppId.value !== savedMetaAppId.value) {
+        warnings.push("Unsaved Meta App ID will be saved before the image upload.");
+    }
+    if (templateForm.headerType === "image" && !templateForm.headerImage) {
+        warnings.push("Choose a JPG or PNG header image before submitting to Meta.");
+    }
+    const imageSizeError = templateImageSizeError(templateForm.headerImage);
+    if (imageSizeError) warnings.push(imageSizeError);
     return warnings;
 });
 
@@ -2788,7 +3392,7 @@ const campaignRows = computed(() => uniqueCampaignRows(campaigns.value));
 const campaignSummaryCards = computed(() => [
     { label: "Scheduled", value: campaignRows.value.filter((campaign) => campaign.status === "scheduled").length },
     { label: "Running", value: campaignRows.value.filter((campaign) => campaign.status === "running").length },
-    { label: "Sent", value: campaignRows.value.reduce((sum, campaign) => sum + Number(campaign.totals?.sent || 0), 0) },
+    { label: "API accepted", value: campaignRows.value.reduce((sum, campaign) => sum + Number(campaign.totals?.accepted || 0), 0) },
     { label: "Failed", value: campaignRows.value.reduce((sum, campaign) => sum + Number(campaign.totals?.failed || 0), 0) },
 ]);
 
@@ -2945,12 +3549,7 @@ const filteredCampaignContacts = computed(() => {
 });
 
 const selectedCampaignTemplate = computed(() =>
-    templates.value.find((template) =>
-        cleanDisplayText(template.name).toLowerCase() === cleanDisplayText(campaignForm.templateName).toLowerCase() &&
-        (!campaignForm.language || cleanDisplayText(template.language).toLowerCase() === cleanDisplayText(campaignForm.language).toLowerCase())
-    ) || templates.value.find((template) =>
-        cleanDisplayText(template.name).toLowerCase() === cleanDisplayText(campaignForm.templateName).toLowerCase()
-    ) || null
+    findTemplateByNameLanguage(campaignForm.templateName, campaignForm.language)
 );
 
 const selectedCampaignTemplateVariableCount = computed(() =>
@@ -2964,7 +3563,8 @@ const selectedCampaignTemplateStatus = computed(() => {
     if (templatesFeatureDisabled) return "Coming soon";
     if (!campaignForm.templateName) return "Choose a template";
     if (!selectedCampaignTemplate.value) return "Not found locally";
-    return isTemplateApproved(selectedCampaignTemplate.value) ? "Approved in Meta" : "Draft or not approved";
+    if (!isValidMetaTemplateName(selectedCampaignTemplate.value.name)) return "Invalid Meta name";
+    return isTemplateApproved(selectedCampaignTemplate.value) ? "Approved locally" : "Draft or not approved";
 });
 
 const campaignVariableValues = computed(() =>
@@ -2977,6 +3577,19 @@ const campaignVariableMismatch = computed(() =>
         selectedCampaignTemplate.value &&
         selectedCampaignTemplateVariableCount.value !== campaignVariableValues.value.length
     )
+);
+
+const selectedCampaignTemplateNeedsHeaderImage = computed(() =>
+    isTemplateCampaign.value && templateHasImageHeader(selectedCampaignTemplate.value)
+);
+
+const campaignTemplateHeaderImageReady = computed(() =>
+    !selectedCampaignTemplateNeedsHeaderImage.value ||
+    Boolean(campaignForm.templateHeaderImage || templateDefaultHeaderImage(selectedCampaignTemplate.value))
+);
+
+const campaignTemplateHeaderImageSizeError = computed(() =>
+    templateImageSizeError(campaignForm.templateHeaderImage)
 );
 
 const normalCampaignMessageText = computed(() =>
@@ -2997,7 +3610,10 @@ const normalCampaignContentReady = computed(() =>
 const campaignContentReady = computed(() => {
     if (isNormalMessageCampaign.value) return normalCampaignContentReady.value;
     if (templatesFeatureDisabled) return false;
-    return isTemplateApproved(selectedCampaignTemplate.value) && !campaignVariableMismatch.value;
+    return isTemplateApproved(selectedCampaignTemplate.value) &&
+        !campaignVariableMismatch.value &&
+        campaignTemplateHeaderImageReady.value &&
+        !campaignTemplateHeaderImageSizeError.value;
 });
 
 const campaignStartsImmediately = computed(() =>
@@ -3015,9 +3631,9 @@ const campaignDeliveryTitle = computed(() =>
 const campaignDeliveryDetail = computed(() => {
     if (isTemplateCampaign.value) {
         if (templatesFeatureDisabled) return "Template campaigns are coming soon and temporarily disabled while we update them.";
-        return "Templates are sent with the selected approved template and language.";
+        return "Templates can start conversations with new or inactive customers.";
     }
-    return "Normal messages are attempted for every selected contact with a valid phone number.";
+    return "Normal messages are only queued for customers who messaged within the last 24 hours.";
 });
 
 const campaignSubmitIcon = computed(() =>
@@ -3029,13 +3645,50 @@ const campaignSubmitLabel = computed(() => {
     return campaignStartsImmediately.value ? "Launch Campaign" : "Schedule Campaign";
 });
 
+const campaignSubmitHint = computed(() => {
+    if (creatingCampaign.value) return "Creating the campaign and preparing the delivery queue.";
+    if (!canCreateCampaign.value) return campaignWarnings.value[0] || "Complete the checklist before sending.";
+    if (campaignStartsImmediately.value) {
+        return `Ready to send ${campaignReadyRecipientCount.value} recipient${campaignReadyRecipientCount.value === 1 ? "" : "s"} now.`;
+    }
+    return `Ready to schedule ${campaignReadyRecipientCount.value} recipient${campaignReadyRecipientCount.value === 1 ? "" : "s"}.`;
+});
+
+const campaignReviewItems = computed(() => [
+    {
+        label: "Delivery",
+        value: campaignDeliveryTitle.value,
+        detail: campaignContentStatus.value,
+    },
+    {
+        label: "Audience",
+        value: `${campaignReadyRecipientCount.value} ready`,
+        detail: `${campaignAudienceReadiness.value.selected} selected, ${campaignAudienceReadiness.value.skipped} skipped`,
+    },
+    {
+        label: "Launch",
+        value: campaignLaunchLabel.value,
+        detail: campaignStartsImmediately.value ? "First send starts as soon as the campaign is created." : `Starts ${shortDate(dateTimeLocalToIso(campaignForm.startAt))}`,
+    },
+    {
+        label: "Pacing",
+        value: campaignPacingLabel.value,
+        detail: `Estimated finish ${campaignEstimatedFinishLabel.value}`,
+    },
+]);
+
 const campaignAudienceReadiness = computed(() => {
     let ready = 0;
     let invalid = 0;
+    let outsideWindow = 0;
     for (const contact of campaignSelectedContacts.value) {
         const hasPhone = Boolean(normalizePhone(contact.phone || contact.whatsappId));
         if (!hasPhone) {
             invalid += 1;
+            continue;
+        }
+        if (isNormalMessageCampaign.value && !customerServiceWindowState(contact).active) {
+            outsideWindow += 1;
             continue;
         }
         ready += 1;
@@ -3044,6 +3697,7 @@ const campaignAudienceReadiness = computed(() => {
         selected: campaignSelectedContacts.value.length,
         ready,
         invalid,
+        outsideWindow,
         skipped: campaignSelectedContacts.value.length - ready,
     };
 });
@@ -3061,6 +3715,9 @@ const campaignAudienceCards = computed(() => [
     ...(campaignAudienceReadiness.value.invalid
         ? [{ label: "Invalid", value: campaignAudienceReadiness.value.invalid, tone: "warning" }]
         : []),
+    ...(campaignAudienceReadiness.value.outsideWindow
+        ? [{ label: "Need template", value: campaignAudienceReadiness.value.outsideWindow, tone: "warning" }]
+        : []),
     { label: "Skipped", value: campaignAudienceReadiness.value.skipped, tone: "danger" },
 ]);
 
@@ -3069,20 +3726,29 @@ const campaignWarnings = computed(() => {
     if (settings.value?.mode !== "cloud_api") warnings.push("Save the Official Cloud API setup before scheduling campaigns.");
     if (isTemplateCampaign.value && templatesFeatureDisabled) warnings.push("Template campaigns are coming soon and temporarily disabled while we update them.");
     if (isTemplateCampaign.value && !templates.value.length) warnings.push("Create a template record that matches the approved template in Meta.");
-    if (isTemplateCampaign.value && campaignForm.templateName && !isTemplateApproved(selectedCampaignTemplate.value)) {
+    if (isTemplateCampaign.value && selectedCampaignTemplate.value && !isValidMetaTemplateName(selectedCampaignTemplate.value.name)) {
+        warnings.push("Use the exact Meta template identifier, for example business_app; it must start with a lowercase letter.");
+    } else if (isTemplateCampaign.value && campaignForm.templateName && !isTemplateApproved(selectedCampaignTemplate.value)) {
         warnings.push("Scheduled campaigns should use a template marked Approved in Meta.");
     }
     if (campaignVariableMismatch.value) {
         warnings.push(`Selected template expects ${selectedCampaignTemplateVariableCount.value} variable${selectedCampaignTemplateVariableCount.value === 1 ? "" : "s"} but ${campaignVariableValues.value.length} value${campaignVariableValues.value.length === 1 ? "" : "s"} are set.`);
     }
+    if (selectedCampaignTemplateNeedsHeaderImage.value && !campaignTemplateHeaderImageReady.value) {
+        warnings.push("Select the image for this template header.");
+    }
+    if (campaignTemplateHeaderImageSizeError.value) warnings.push(campaignTemplateHeaderImageSizeError.value);
     if (isNormalMessageCampaign.value && !normalCampaignMessageText.value && !campaignForm.mediaFiles.length) {
         warnings.push("Enter normal message text or attach media or a document.");
     }
     if (isNormalMessageCampaign.value && campaignMediaLimitErrors.value.length) {
         warnings.push(...campaignMediaLimitErrors.value);
     }
-    if (isNormalMessageCampaign.value && campaignForm.mediaFiles.length) {
-        warnings.push("Normal media messages can fail outside Meta's 24-hour customer-service window. Use an approved template for cold or re-engagement sends.");
+    if (isNormalMessageCampaign.value) {
+        warnings.push("Normal messages are for active customer replies only. Use a template campaign for new customers or re-engagement.");
+    }
+    if (isNormalMessageCampaign.value && campaignAudienceReadiness.value.outsideWindow) {
+        warnings.push(`${campaignAudienceReadiness.value.outsideWindow} recipient${campaignAudienceReadiness.value.outsideWindow === 1 ? "" : "s"} skipped because the 24-hour customer-service window is closed.`);
     }
     if (!campaignSelectedContacts.value.length) warnings.push("Choose saved contacts, type phone numbers, or import an audience.");
     if (campaignSelectedContacts.value.length && !campaignReadyRecipientCount.value) {
@@ -3110,6 +3776,9 @@ const campaignReadinessLabel = computed(() => {
     if (canCreateCampaign.value) return "Ready";
     if (isTemplateCampaign.value && templatesFeatureDisabled) return "Coming soon";
     if (isTemplateCampaign.value && !campaignForm.templateName) return "Template needed";
+    if (isTemplateCampaign.value && selectedCampaignTemplateNeedsHeaderImage.value && !campaignTemplateHeaderImageReady.value) return "Image needed";
+    if (isTemplateCampaign.value && campaignTemplateHeaderImageSizeError.value) return "Image too large";
+    if (isNormalMessageCampaign.value && campaignAudienceReadiness.value.outsideWindow && !campaignReadyRecipientCount.value) return "Template needed";
     if (isNormalMessageCampaign.value && campaignMediaLimitErrors.value.length) return "Media too large";
     if (isNormalMessageCampaign.value && !normalCampaignContentReady.value) return "Content needed";
     if (!campaignSelectedContacts.value.length) return "Audience needed";
@@ -3176,7 +3845,7 @@ const campaignChecklist = computed(() => [
         done: campaignContentReady.value,
     },
     {
-        label: isNormalMessageCampaign.value ? "At least one recipient ready" : "Template variables matched",
+        label: isNormalMessageCampaign.value ? "Recipient reply windows open" : "Template variables matched",
         done: isNormalMessageCampaign.value
             ? campaignReadyRecipientCount.value > 0
             : Boolean(selectedCampaignTemplate.value) && !campaignVariableMismatch.value,
@@ -3208,6 +3877,13 @@ const totalUnread = computed(() =>
     conversations.value.reduce((sum, conversation) => sum + Number(conversation.unreadCount || 0), 0)
 );
 
+const activeHeaderFacts = computed(() => [
+    { label: "Contacts", value: formatApiNumber(contacts.value.length) },
+    { label: "Open", value: formatApiNumber(analytics.value.openConversations ?? openConversationCount.value) },
+    { label: "Unread", value: formatApiNumber(totalUnread.value) },
+    { label: "Campaigns", value: formatApiNumber(campaigns.value.length) },
+]);
+
 const conversationFilterSummary = computed(() => {
     const labels = [];
     if (conversationFilters.status && conversationFilters.status !== "all") labels.push(conversationFilters.status);
@@ -3219,10 +3895,34 @@ const conversationFilterSummary = computed(() => {
 });
 
 const inboxSummaryCards = computed(() => [
-    { label: "Open", value: analytics.value.openConversations ?? openConversationCount.value, icon: "folder-open", tone: "green" },
-    { label: "Unread", value: analytics.value.unreadConversations ?? unreadConversationCount.value, icon: "bell", tone: "amber" },
-    { label: "Received", value: analytics.value.messagesReceived || 0, icon: "inbox", tone: "blue" },
-    { label: "Sent", value: analytics.value.messagesSent || 0, icon: "send", tone: "ink" },
+    {
+        label: "Open conversations",
+        value: formatApiNumber(analytics.value.openConversations ?? openConversationCount.value),
+        detail: "Active customer threads",
+        icon: "folder-open",
+        tone: "green",
+    },
+    {
+        label: "Unread queue",
+        value: formatApiNumber(analytics.value.unreadConversations ?? unreadConversationCount.value),
+        detail: totalUnread.value ? `${formatApiNumber(totalUnread.value)} messages waiting` : "No unread messages",
+        icon: "bell",
+        tone: "amber",
+    },
+    {
+        label: "Inbound messages",
+        value: formatApiNumber(analytics.value.messagesReceived || 0),
+        detail: "Saved from webhooks",
+        icon: "inbox",
+        tone: "blue",
+    },
+    {
+        label: "API accepted",
+        value: formatApiNumber(analytics.value.messagesSent || 0),
+        detail: "Outbound sends accepted",
+        icon: "send",
+        tone: "ink",
+    },
 ]);
 
 const effectiveWebhookHealth = computed(() => {
@@ -3419,10 +4119,16 @@ watch(() => settings.value?.businessProfile?.accountName, () => {
 
 watch(templates, (rows) => {
     if (templatesFeatureDisabled) return;
-    if (!campaignForm.templateName && rows.length) {
-        const template = approvedTemplates.value[0] || rows[0];
+    if (!campaignForm.templateName && approvedTemplates.value.length) {
+        const template = approvedTemplates.value[0];
         campaignForm.templateName = template.name || "";
         campaignForm.language = template.language || "en_US";
+    }
+    if (!selectedTemplateSendTemplate.value && approvedTemplates.value.length) {
+        applyTemplateSendTemplate(approvedTemplates.value[0]);
+    }
+    if (!selectedQuickChatTemplate.value && approvedTemplates.value.length) {
+        applyQuickChatTemplate(approvedTemplates.value[0]);
     }
 }, { immediate: true });
 
@@ -3447,6 +4153,16 @@ onUnmounted(() => {
 
 async function crm(action, args = {}) {
     const safeArgs = toSerializableIpcValue(args) || {};
+    const actionsRequiringTrialContext = new Set([
+        "sendMessage",
+        "sendTemplate",
+        "createCampaign",
+        "runCampaignNow",
+        "runDueCampaigns",
+    ]);
+    if (actionsRequiringTrialContext.has(action)) {
+        safeArgs.trialContext = await getTrialContext();
+    }
     if (window.electronAPI?.whatsappCrm) {
         const result = await window.electronAPI.whatsappCrm(action, safeArgs);
         if (!result?.success && action !== "testConnection") {
@@ -3588,6 +4304,7 @@ async function fallbackHttp(action, args = {}) {
         getApiUsage: ["GET", "/api/whatsapp/api-usage"],
         updateBusinessProfilePicture: ["POST", "/api/whatsapp/business-profile/photo"],
         getWebhookHealth: ["GET", "/api/whatsapp/webhook-health"],
+        getDeliveryDiagnostics: ["GET", "/api/whatsapp/delivery-diagnostics"],
         checkWebhookReachability: ["POST", "/api/whatsapp/webhook-check"],
         sendWebhookTestMessage: ["POST", "/api/whatsapp/webhook-test-message"],
         getConversations: ["GET", "/api/whatsapp/conversations"],
@@ -3595,6 +4312,8 @@ async function fallbackHttp(action, args = {}) {
         getContacts: ["GET", "/api/whatsapp/contacts"],
         importContacts: ["POST", "/api/whatsapp/contacts/import"],
         getTemplates: ["GET", "/api/whatsapp/templates"],
+        syncTemplatesFromMeta: ["POST", "/api/whatsapp/templates/sync"],
+        submitTemplateToMeta: ["POST", "/api/whatsapp/templates/submit"],
         saveTemplate: ["POST", "/api/whatsapp/templates"],
         getCampaigns: ["GET", "/api/whatsapp/campaigns"],
         createCampaign: ["POST", "/api/whatsapp/campaigns"],
@@ -3724,6 +4443,10 @@ function handleWhatsAppCrmUpdate(update = {}) {
         loadCampaigns({ silent: true });
     }
 
+    if (Array.isArray(update.templates) && update.templates.length) {
+        loadTemplates();
+    }
+
     if (messages.length) {
         playIncomingMessageSound();
         showLiveToast(messages[0], messages.length);
@@ -3743,15 +4466,25 @@ function scheduleLiveRefresh({ messages = [], silent = true } = {}) {
 async function refreshLiveInbox({ messages = [], silent = true } = {}) {
     liveSync.refreshPending = true;
     try {
+        const previouslySelectedConversationId = selectedConversationId.value;
+        const selectedMessageUpdate = messages.find((item) =>
+            item.message?.conversationId && item.message.conversationId === previouslySelectedConversationId
+        );
         await Promise.all([
-            loadConversations({ silent, autoSelect: false }),
+            loadConversations({ silent, autoSelect: false, preserveSelected: Boolean(selectedMessageUpdate) }),
             loadContacts(),
             loadCampaigns({ silent: true }),
             loadAnalytics(),
         ]);
 
-        const selectedReceivedMessage = messages.some((item) =>
-            item.message?.conversationId && item.message.conversationId === selectedConversationId.value
+        if (selectedMessageUpdate?.conversation && !conversations.value.some((item) => item.id === previouslySelectedConversationId)) {
+            conversations.value = [selectedMessageUpdate.conversation, ...conversations.value];
+            selectedConversationId.value = previouslySelectedConversationId;
+        }
+
+        const selectedReceivedMessage = Boolean(
+            previouslySelectedConversationId &&
+            messages.some((item) => item.message?.conversationId === previouslySelectedConversationId)
         );
         const canMarkSelectedAsRead = document.visibilityState === "visible" && document.hasFocus?.();
         if (selectedConversationId.value && activeTab.value === "inbox" && (selectedReceivedMessage || canMarkSelectedAsRead)) {
@@ -3960,16 +4693,31 @@ async function saveSettings() {
             webhook: { publicUrl: cloudForm.publicUrl },
         });
         settings.value = result.settings;
+        applySettingsToForms(result.settings);
         cloudForm.accessToken = "";
         cloudForm.appSecret = "";
         cloudForm.webhookVerifyToken = "";
         await loadWebhookHealth({ silent: true });
         setNotice("WhatsApp settings saved.", "success");
+        return true;
     } catch (err) {
         setNotice(err.message, "error");
+        return false;
     } finally {
         savingSettings.value = false;
     }
+}
+
+async function ensureMetaAppIdForImageTemplateSubmission() {
+    if (templateForm.headerType !== "image") return true;
+    if (savedMetaAppId.value && (!formMetaAppId.value || formMetaAppId.value === savedMetaAppId.value)) return true;
+    if (!formMetaAppId.value) {
+        activeTab.value = "setup";
+        setNotice("Enter the Meta App ID in WhatsApp CRM setup, save settings, then submit the image template again.", "error");
+        return false;
+    }
+    const saved = await saveSettings();
+    return Boolean(saved && savedMetaAppId.value);
 }
 
 async function testConnection() {
@@ -4031,7 +4779,7 @@ async function sendTestMessage() {
             test: true,
             allowOutsideWindow: true,
         });
-        setNotice("Test message sent.", "success");
+        setNotice("Test message accepted by API.", "success");
         await refreshAfterMessage();
     } catch (err) {
         setNotice(err.message, "error");
@@ -4080,13 +4828,14 @@ async function updateBusinessProfilePicture(event) {
 async function loadConversations(options = {}) {
     const silent = options?.silent === true;
     const autoSelect = options?.autoSelect !== false;
+    const preserveSelected = options?.preserveSelected === true;
     if (!silent) loadingConversations.value = true;
     try {
         const result = await crm("getConversations", { ...conversationFilters });
         conversations.value = result.conversations || [];
         const knownConversationIds = new Set(conversations.value.map((conversation) => conversation.id).filter(Boolean));
         selectedConversationIds.value = selectedConversationIds.value.filter((id) => knownConversationIds.has(id));
-        if (selectedConversationId.value && !conversations.value.some((conversation) => conversation.id === selectedConversationId.value)) {
+        if (selectedConversationId.value && !preserveSelected && !conversations.value.some((conversation) => conversation.id === selectedConversationId.value)) {
             selectedConversationId.value = "";
             messages.value = [];
             notes.value = [];
@@ -4139,11 +4888,11 @@ function messageMediaUrl(message) {
 }
 
 function canPreviewImage(message) {
-    return message?.type === "image" && messageMediaUrl(message) && !mediaErrors[message.id];
+    return (message?.type === "image" || message?.media?.mediaType === "image") && messageMediaUrl(message) && !mediaErrors[message.id];
 }
 
 function canPreviewVideo(message) {
-    return message?.type === "video" && messageMediaUrl(message) && !mediaErrors[message.id];
+    return (message?.type === "video" || message?.media?.mediaType === "video") && messageMediaUrl(message) && !mediaErrors[message.id];
 }
 
 function markMediaError(message) {
@@ -4151,7 +4900,7 @@ function markMediaError(message) {
 }
 
 function mediaIcon(message) {
-    const type = message?.type || "";
+    const type = message?.media?.mediaType || message?.type || "";
     if (type === "image") return "image";
     if (type === "video") return "video";
     if (type === "audio") return "audio";
@@ -4169,12 +4918,25 @@ function messageStatusLabel(message = {}) {
     const labels = {
         queued: "Queued",
         accepted: "API accepted",
-        sent: "Sent by WhatsApp",
+        sent: "Confirmed by WhatsApp",
         delivered: "Delivered",
         read: "Read",
         failed: "Failed",
     };
     return labels[status] || cleanDisplayText(message.status).replace(/_/g, " ") || "Pending";
+}
+
+function isOutboundAccepted(message = {}) {
+    return message?.direction === "outbound" && cleanDisplayText(message.status).toLowerCase() === "accepted";
+}
+
+function primaryDeliveryReason(deliveryDiagnostics = {}) {
+    return cleanDisplayText(deliveryDiagnostics.reason || deliveryDiagnostics.reasons?.[0]?.text);
+}
+
+function messageDeliveryReason(message = {}) {
+    if (!isOutboundAccepted(message)) return "";
+    return primaryDeliveryReason(message.deliveryDiagnostics);
 }
 
 function messageStatusTone(message = {}) {
@@ -4189,6 +4951,7 @@ function messageStatusTone(message = {}) {
 function normalSendErrorMessage(err) {
     const message = err?.message || "WhatsApp message failed.";
     if (/24[-\s]?hour|customer[-\s]?service|re-engagement|131047/i.test(message)) {
+        if (/approved template/i.test(message)) return message;
         return `${message} Use an approved template to start or reopen the conversation.`;
     }
     return message;
@@ -4203,15 +4966,67 @@ function conversationRecipientPhone(conversation = {}) {
     );
 }
 
-function conversationDisplayName(conversation = {}) {
-    return conversation.contact?.name || conversation.title || conversation.phone || conversation.whatsappId || "selected chat";
+function conversationRecipientUserId(conversation = {}) {
+    return normalizeWhatsAppUserId(
+        conversation.userId ||
+        conversation.parentUserId ||
+        conversation.contact?.userId ||
+        conversation.contact?.parentUserId
+    );
 }
 
-function displayMessageText(message) {
+function conversationRecipientPayload(conversation = {}) {
+    return {
+        to: conversationRecipientPhone(conversation),
+        recipient: conversationRecipientUserId(conversation),
+    };
+}
+
+function conversationDisplayId(conversation = {}) {
+    return (
+        conversation.phone ||
+        conversation.whatsappId ||
+        conversation.contact?.phone ||
+        conversation.contact?.whatsappId ||
+        conversation.userId ||
+        conversation.contact?.userId ||
+        conversation.parentUserId ||
+        conversation.contact?.parentUserId ||
+        ""
+    );
+}
+
+function conversationDisplayName(conversation = {}) {
+    return conversation.contact?.name || conversation.title || conversationDisplayId(conversation) || "selected chat";
+}
+
+function conversationPreviewText(conversation = {}) {
+    const direction = cleanDisplayText(conversation.lastMessageDirection).toLowerCase();
+    if (direction === "outbound") {
+        return messageStatusLabel({ status: conversation.lastMessageStatus || "accepted" });
+    }
+    return cleanDisplayText(conversation.lastMessagePreview) || "No message preview";
+}
+
+function shouldShowMessageMedia(message = {}) {
+    return Boolean(message.media);
+}
+
+function primaryMessageText(message = {}) {
     const body = String(message?.body || "").trim();
-    if (!body) return "";
     if (message?.media && body === `[${message.type}]`) return "";
     return body;
+}
+
+function displayMessageText(message = {}) {
+    const body = primaryMessageText(message);
+    if (body) return body;
+    if (message?.direction === "outbound") return messageStatusLabel(message);
+    return "";
+}
+
+function isStatusOnlyMessageText(message = {}) {
+    return message?.direction === "outbound" && !primaryMessageText(message);
 }
 
 function isSupportedImage(file) {
@@ -4284,10 +5099,12 @@ async function sendReply() {
     sendingMessage.value = true;
     try {
         const media = replyMedia.value;
+        const recipient = conversationRecipientPayload(selectedConversation.value);
         await crm("sendMessage", {
             conversationId: selectedConversation.value.id,
             contactId: selectedConversation.value.contactId,
-            to: selectedConversation.value.phone || selectedConversation.value.whatsappId,
+            to: recipient.to,
+            recipient: recipient.recipient,
             body: composer.value,
             mediaPath: media?.path,
             mediaType: media?.mediaType,
@@ -4415,14 +5232,15 @@ function wait(ms) {
 }
 
 async function sendBulkConversationTarget(conversation, body, attachments = []) {
-    const to = conversationRecipientPhone(conversation);
-    if (!to) throw new Error("No valid WhatsApp phone number.");
+    const recipient = conversationRecipientPayload(conversation);
+    if (!recipient.to && !recipient.recipient) throw new Error("No valid WhatsApp phone number or user ID.");
 
     if (!attachments.length) {
         return crm("sendMessage", {
             conversationId: conversation.id,
             contactId: conversation.contactId,
-            to,
+            to: recipient.to,
+            recipient: recipient.recipient,
             body,
         });
     }
@@ -4433,7 +5251,8 @@ async function sendBulkConversationTarget(conversation, body, attachments = []) 
         results.push(await crm("sendMessage", {
             conversationId: conversation.id,
             contactId: conversation.contactId,
-            to,
+            to: recipient.to,
+            recipient: recipient.recipient,
             body: index === 0 ? body : "",
             mediaPath: attachment.path,
             mediaType: attachment.mediaType,
@@ -4501,7 +5320,7 @@ async function sendBulkConversationMessage() {
         } else {
             bulkMessage.value = "";
             clearConversationSelection();
-            setNotice(`Sent to ${targets.length} chat${targets.length === 1 ? "" : "s"}.`, "success");
+            setNotice(`Accepted by API for ${targets.length} chat${targets.length === 1 ? "" : "s"}.`, "success");
         }
 
         await refreshAfterMessage();
@@ -4515,24 +5334,29 @@ async function sendSelectedTemplate() {
         setComingSoonNotice("Templates");
         return;
     }
-    if (!selectedConversation.value || !templateSend.templateName) return;
+    const template = selectedTemplateSendTemplate.value;
+    if (!selectedConversation.value || !template) return;
     if (!canSendSelectedTemplate.value) {
-        setNotice(composerDisabledReason.value || "Connect WhatsApp Cloud API to send templates from this app.", "error");
+        setNotice(templateSendDisabledReason.value || "Connect WhatsApp Cloud API to send templates from this app.", "error");
         return;
     }
     sendingTemplate.value = true;
     try {
+        const recipient = conversationRecipientPayload(selectedConversation.value);
         await crm("sendTemplate", {
             conversationId: selectedConversation.value.id,
             contactId: selectedConversation.value.contactId,
-            to: selectedConversation.value.phone || selectedConversation.value.whatsappId,
-            templateName: templateSend.templateName,
-            language: templateSend.language || "en_US",
-            variables: templateSend.variablesText.split(",").map((item) => item.trim()).filter(Boolean),
+            to: recipient.to,
+            recipient: recipient.recipient,
+            templateName: template.name,
+            language: template.language || templateSend.language || "en_US",
+            variables: templateSendVariableValues.value,
+            ...templateImagePayload(templateSend.headerImage),
         });
         templateSend.variablesText = "";
+        templateSend.headerImage = null;
         await refreshAfterMessage();
-        setNotice("Template sent.", "success");
+        setNotice("Template accepted by API.", "success");
     } catch (err) {
         setNotice(err.message, "error");
     } finally {
@@ -5013,6 +5837,90 @@ async function loadTemplates() {
     }
 }
 
+async function syncTemplatesFromMeta() {
+    syncingTemplates.value = true;
+    try {
+        const result = await crm("syncTemplatesFromMeta");
+        templates.value = result.templates || [];
+        if (result.settings) {
+            settings.value = result.settings;
+            applySettingsToForms(result.settings);
+        }
+        const synced = Number(result.synced || 0);
+        setNotice(`Synced ${synced} Meta template${synced === 1 ? "" : "s"}.`, "success");
+    } catch (err) {
+        setNotice(err.message, "error");
+    } finally {
+        syncingTemplates.value = false;
+    }
+}
+
+async function submitTemplateToMeta() {
+    if (templatesFeatureDisabled) {
+        setComingSoonNotice("Templates");
+        return;
+    }
+    if (!templateForm.name.trim()) {
+        setNotice("Template name is required.", "error");
+        return;
+    }
+    if (!templateForm.body.trim()) {
+        setNotice("Template body is required.", "error");
+        return;
+    }
+    if (!isValidMetaTemplateName(templateForm.name)) {
+        setNotice('Use the exact Meta template identifier, for example "business_app"; it must start with a lowercase letter and only use lowercase letters, numbers, and underscores.', "error");
+        return;
+    }
+    if (!isValidMetaTemplateLanguageCode(templateForm.language)) {
+        setNotice('Use a Meta language code such as "en_US" for English.', "error");
+        return;
+    }
+    if (templateBodyCharacters.value > WHATSAPP_TEMPLATE_BODY_MAX_CHARS) {
+        setNotice(`Template body is ${templateBodyCharacters.value} characters. Shorten it to ${WHATSAPP_TEMPLATE_BODY_MAX_CHARS} characters or less before submitting to Meta.`, "error");
+        return;
+    }
+    if (templateForm.category === "authentication") {
+        setNotice("Authentication templates need Meta's OTP format. Choose Marketing or Utility here.", "error");
+        return;
+    }
+    if (templateForm.headerType === "image" && !templateForm.headerImage) {
+        setNotice("Choose a JPG or PNG header image before submitting to Meta.", "error");
+        return;
+    }
+    const imageSizeError = templateImageSizeError(templateForm.headerImage);
+    if (imageSizeError) {
+        setNotice(imageSizeError, "error");
+        return;
+    }
+    if (!(await ensureMetaAppIdForImageTemplateSubmission())) return;
+    submittingTemplate.value = true;
+    try {
+        const result = await crm("submitTemplateToMeta", {
+            ...templateForm,
+            language: normalizedTemplateLanguage.value,
+            variables: normalizedTemplateVariableLabels.value,
+            headerType: templateForm.headerType,
+            ...templateImagePayload(templateForm.headerImage),
+        });
+        templates.value = result.templates || (result.template ? [result.template, ...templates.value] : templates.value);
+        if (result.settings) {
+            settings.value = result.settings;
+            applySettingsToForms(result.settings);
+        }
+        if (result.template) editTemplate(result.template);
+        const status = cleanDisplayText(result.template?.status || result.meta?.status || "pending").toLowerCase();
+        const message = status === "approved"
+            ? "Template approved by Meta and saved."
+            : "Template submitted to Meta for review. Sync Meta or keep webhooks running to update approval status.";
+        setNotice(message, status === "approved" ? "success" : "warning");
+    } catch (err) {
+        setNotice(err.message, "error");
+    } finally {
+        submittingTemplate.value = false;
+    }
+}
+
 async function saveTemplate() {
     if (templatesFeatureDisabled) {
         setComingSoonNotice("Templates");
@@ -5026,10 +5934,31 @@ async function saveTemplate() {
         setNotice("Template body is required.", "error");
         return;
     }
+    if (templateForm.status === "approved" && !isValidMetaTemplateName(templateForm.name)) {
+        setNotice('Use the exact Meta template identifier, for example "business_app"; it must start with a lowercase letter and only use lowercase letters, numbers, and underscores.', "error");
+        return;
+    }
+    if (!isValidMetaTemplateLanguageCode(templateForm.language)) {
+        setNotice('Use a Meta language code such as "en_US" for English.', "error");
+        return;
+    }
+    if (templateBodyCharacters.value > WHATSAPP_TEMPLATE_BODY_MAX_CHARS) {
+        setNotice(`Template body is ${templateBodyCharacters.value} characters. Shorten it to ${WHATSAPP_TEMPLATE_BODY_MAX_CHARS} characters or less.`, "error");
+        return;
+    }
+    const imageSizeError = templateImageSizeError(templateForm.headerImage);
+    if (imageSizeError) {
+        setNotice(imageSizeError, "error");
+        return;
+    }
     try {
         await crm("saveTemplate", {
             ...templateForm,
+            language: normalizedTemplateLanguage.value,
             variables: normalizedTemplateVariableLabels.value,
+            headerType: templateForm.headerType,
+            clearTemplateHeaderImage: templateForm.headerType === "image" && !templateForm.headerImage,
+            ...templateImagePayload(templateForm.headerImage),
             localDraft: templateForm.status !== "approved",
         });
         resetTemplateForm();
@@ -5045,7 +5974,9 @@ function resetTemplateForm() {
     templateForm.name = "";
     templateForm.language = "en_US";
     templateForm.category = "marketing";
-    templateForm.status = "approved";
+    templateForm.status = "draft";
+    templateForm.headerType = "none";
+    templateForm.headerImage = null;
     templateForm.body = "";
     templateForm.variablesText = "";
 }
@@ -5060,6 +5991,8 @@ function applyTemplatePreset(preset = {}) {
     templateForm.language = preset.language || "en_US";
     templateForm.category = preset.category || "marketing";
     templateForm.status = preset.status || "draft";
+    templateForm.headerType = "none";
+    templateForm.headerImage = null;
     templateForm.body = preset.body || "";
     templateForm.variablesText = (preset.variables || []).join(", ");
 }
@@ -5074,6 +6007,8 @@ function editTemplate(template = {}) {
     templateForm.language = template.language || "en_US";
     templateForm.category = template.category || "marketing";
     templateForm.status = template.status || "draft";
+    templateForm.headerType = templateHasImageHeader(template) ? "image" : "none";
+    templateForm.headerImage = templateDefaultHeaderImage(template);
     templateForm.body = template.body || "";
     templateForm.variablesText = (template.variables || []).join(", ");
 }
@@ -5089,6 +6024,33 @@ function useTemplateForCampaign(template = {}) {
     activeTab.value = "campaigns";
 }
 
+async function openNewNumbersCampaign() {
+    activeTab.value = "campaigns";
+    if (templatesFeatureDisabled) {
+        setComingSoonNotice("Templates");
+        return;
+    }
+
+    setCampaignMode("template");
+    if (!selectedCampaignTemplate.value && approvedTemplates.value.length) {
+        const template = approvedTemplates.value[0];
+        campaignForm.templateName = template.name || "";
+        campaignForm.language = template.language || "en_US";
+        setCampaignTemplateFromSelection();
+    }
+
+    await nextTick();
+    campaignManualAudienceInput.value?.focus?.();
+
+    if (!canUseInAppMessaging.value) {
+        setNotice("Connect WhatsApp Cloud API before launching messages to new numbers.", "warning");
+    } else if (!approvedTemplates.value.length) {
+        setNotice("Sync or add an approved Meta template before sending to new numbers.", "warning");
+    } else {
+        setNotice("Paste the new numbers, review the template, then launch the campaign.", "success");
+    }
+}
+
 async function loadCampaigns(options = {}) {
     try {
         const result = await crm("getCampaigns");
@@ -5098,13 +6060,12 @@ async function loadCampaigns(options = {}) {
     }
 }
 
-function setCampaignTemplateFromSelection() {
-    const template = templates.value.find((item) =>
-        item.name === campaignForm.templateName &&
-        (!campaignForm.language || item.language === campaignForm.language)
-    ) || templates.value.find((item) => item.name === campaignForm.templateName);
+function setCampaignTemplateFromSelection(event) {
+    const template = templateFromSelectEvent(event) ||
+        findTemplateByNameLanguage(campaignForm.templateName, campaignForm.language, approvedTemplates.value);
     if (template?.language) campaignForm.language = template.language;
     campaignForm.variablesText = defaultTemplateVariableValues(template);
+    campaignForm.templateHeaderImage = null;
 }
 
 function setCampaignMode(mode) {
@@ -5113,8 +6074,8 @@ function setCampaignMode(mode) {
         return;
     }
     campaignForm.mode = mode === "message" ? "message" : "template";
-    if (campaignForm.mode === "template" && !campaignForm.templateName && templates.value.length) {
-        const template = approvedTemplates.value[0] || templates.value[0];
+    if (campaignForm.mode === "template" && !campaignForm.templateName && approvedTemplates.value.length) {
+        const template = approvedTemplates.value[0];
         campaignForm.templateName = template.name || "";
         campaignForm.language = template.language || "en_US";
         setCampaignTemplateFromSelection();
@@ -5171,6 +6132,196 @@ function campaignMediaItemFromPath(input) {
         mimeType,
         size: Number(source.size || 0),
     };
+}
+
+function templateHasImageHeader(template = {}) {
+    const type = cleanDisplayText(template?.header?.type || template?.headerType).toLowerCase();
+    return type === "image";
+}
+
+function templateImageItemFromStoredMedia(media = null) {
+    if (!media) return null;
+    const pathValue = String(media.path || media.filePath || media.localPath || "").trim();
+    const name = media.name || media.filename || media.fileName || mediaFileName(pathValue) || "template-header.jpg";
+    const mimeType = campaignMimeType(media.mimeType || media.type || name) || "image/jpeg";
+    return {
+        path: pathValue,
+        name,
+        mediaType: "image",
+        mimeType,
+        size: Number(media.size || 0),
+        id: cleanDisplayText(media.id || media.mediaId),
+        url: cleanDisplayText(media.url || media.link || media.mediaUrl),
+        localId: cleanDisplayText(media.localId),
+        localUrl: cleanDisplayText(media.localUrl),
+        source: cleanDisplayText(media.source),
+    };
+}
+
+function templateDefaultHeaderImage(template = {}) {
+    if (!templateHasImageHeader(template)) return null;
+    return templateImageItemFromStoredMedia(template?.header?.media);
+}
+
+function templateImageItemFromFile(file) {
+    if (!file || !isSupportedImage(file)) return null;
+    const filePath = window.electronAPI?.getFilePath?.(file) || file.path || "";
+    if (!filePath) return null;
+    return {
+        path: filePath,
+        name: file.name || mediaFileName(filePath),
+        mediaType: "image",
+        mimeType: campaignMimeType(file.type || file.name) || campaignMimeType(file.name) || "image/jpeg",
+        size: Number(file.size || 0),
+    };
+}
+
+function templateImageItemFromPath(input) {
+    const item = campaignMediaItemFromPath(input);
+    return item?.mediaType === "image" ? item : null;
+}
+
+function templateImagePayload(item = null) {
+    if (!item) return {};
+    if (item.path) {
+        return {
+            templateHeaderImagePath: item.path,
+            templateHeaderImageFilename: item.name,
+            templateHeaderImageMimeType: item.mimeType,
+        };
+    }
+    return {
+        templateHeaderMedia: {
+            id: item.id || "",
+            url: item.url || "",
+            localId: item.localId || "",
+            localUrl: item.localUrl || "",
+            filename: item.name || "",
+            mimeType: item.mimeType || "image/jpeg",
+            size: item.size || 0,
+            source: item.source || "",
+        },
+    };
+}
+
+function templateImageLabel(item = null, fallback = "No image selected") {
+    if (!item) return fallback;
+    return item.name || item.filename || item.url || item.id || item.localId || "Template image";
+}
+
+function templateImageSizeError(item = null) {
+    if (!item?.size || item.size <= CAMPAIGN_IMAGE_MAX_BYTES) return "";
+    return `${templateImageLabel(item, "Image")} is ${formatBytes(item.size)}. WhatsApp image uploads must be ${formatBytes(CAMPAIGN_IMAGE_MAX_BYTES)} or smaller.`;
+}
+
+function templateImageMetaLabel(item = null) {
+    if (!item) return `JPG or PNG - max ${formatBytes(CAMPAIGN_IMAGE_MAX_BYTES)}`;
+    const error = templateImageSizeError(item);
+    if (error) return `Too large - ${formatBytes(item.size)} / max ${formatBytes(CAMPAIGN_IMAGE_MAX_BYTES)}`;
+    return `${item.mimeType || "image"}${item.size ? ` - ${formatBytes(item.size)}` : ""}`;
+}
+
+async function pickTemplateImageFromDialog(assign) {
+    try {
+        if (window.electronAPI?.openMediaDialog) {
+            const result = await window.electronAPI.openMediaDialog();
+            const item = (Array.isArray(result) ? result : [])
+                .map(templateImageItemFromPath)
+                .find(Boolean);
+            if (!item) {
+                setNotice("Choose a JPG or PNG image.", "error");
+                return;
+            }
+            assign(item);
+            const sizeError = templateImageSizeError(item);
+            setNotice(sizeError || "Template image selected.", sizeError ? "error" : "success");
+            return;
+        }
+        assign(null, { openNativeInput: true });
+    } catch (err) {
+        setNotice(err.message, "error");
+    }
+}
+
+function assignTemplateImageFromFile(event, assign) {
+    const file = event.target.files?.[0];
+    const item = templateImageItemFromFile(file);
+    event.target.value = "";
+    if (!item) {
+        setNotice("Choose a JPG or PNG image.", "error");
+        return;
+    }
+    assign(item);
+    const sizeError = templateImageSizeError(item);
+    setNotice(sizeError || "Template image selected.", sizeError ? "error" : "success");
+}
+
+async function openTemplateFormHeaderImagePicker() {
+    await pickTemplateImageFromDialog((item, options = {}) => {
+        if (options.openNativeInput) templateHeaderImageInput.value?.click();
+        else templateForm.headerImage = item;
+    });
+}
+
+function handleTemplateFormHeaderImageSelect(event) {
+    assignTemplateImageFromFile(event, (item) => {
+        templateForm.headerImage = item;
+    });
+}
+
+function clearTemplateFormHeaderImage() {
+    templateForm.headerImage = null;
+}
+
+async function openTemplateSendHeaderImagePicker() {
+    await pickTemplateImageFromDialog((item, options = {}) => {
+        if (options.openNativeInput) templateSendHeaderImageInput.value?.click();
+        else templateSend.headerImage = item;
+    });
+}
+
+function handleTemplateSendHeaderImageSelect(event) {
+    assignTemplateImageFromFile(event, (item) => {
+        templateSend.headerImage = item;
+    });
+}
+
+function clearTemplateSendHeaderImage() {
+    templateSend.headerImage = null;
+}
+
+async function openQuickChatTemplateImagePicker() {
+    await pickTemplateImageFromDialog((item, options = {}) => {
+        if (options.openNativeInput) quickChatTemplateImageInput.value?.click();
+        else quickChat.templateHeaderImage = item;
+    });
+}
+
+function handleQuickChatTemplateImageSelect(event) {
+    assignTemplateImageFromFile(event, (item) => {
+        quickChat.templateHeaderImage = item;
+    });
+}
+
+function clearQuickChatTemplateImage() {
+    quickChat.templateHeaderImage = null;
+}
+
+async function openCampaignTemplateImagePicker() {
+    await pickTemplateImageFromDialog((item, options = {}) => {
+        if (options.openNativeInput) campaignTemplateImageInput.value?.click();
+        else campaignForm.templateHeaderImage = item;
+    });
+}
+
+function handleCampaignTemplateImageSelect(event) {
+    assignTemplateImageFromFile(event, (item) => {
+        campaignForm.templateHeaderImage = item;
+    });
+}
+
+function clearCampaignTemplateImage() {
+    campaignForm.templateHeaderImage = null;
 }
 
 function addCampaignMediaItems(items = [], verb = "Added") {
@@ -5298,26 +6449,25 @@ function campaignContentSummary(campaign = {}) {
     return `${campaign.templateName || "Template"} - ${campaign.language || "en_US"}`;
 }
 
-function setTemplateSendFromSelection() {
+function setTemplateSendFromSelection(event) {
     if (templatesFeatureDisabled) return;
-    const template = templates.value.find((item) => item.name === templateSend.templateName);
-    if (template?.language) templateSend.language = template.language;
-    templateSend.variablesText = defaultTemplateVariableValues(template);
+    const template = templateFromSelectEvent(event) ||
+        findTemplateById(templateSend.templateId, approvedTemplates.value) ||
+        findTemplateByNameLanguage(templateSend.templateName, templateSend.language, approvedTemplates.value);
+    applyTemplateSendTemplate(template);
 }
 
 function selectFirstApprovedTemplateForSend() {
     if (templatesFeatureDisabled) return null;
-    const selected = templates.value.find((item) => item.name === templateSend.templateName);
+    const selected = selectedTemplateSendTemplate.value;
     if (isTemplateApproved(selected)) {
-        setTemplateSendFromSelection();
+        applyTemplateSendTemplate(selected);
         return selected;
     }
 
-    const template = templates.value.find(isTemplateApproved);
+    const template = approvedTemplates.value[0];
     if (!template) return null;
-    templateSend.templateName = template.name;
-    templateSend.language = template.language || "en_US";
-    templateSend.variablesText = defaultTemplateVariableValues(template);
+    applyTemplateSendTemplate(template);
     return template;
 }
 
@@ -5354,6 +6504,9 @@ function clearCampaignManualNumbers() {
 }
 
 function campaignNoReadyRecipientMessage() {
+    if (isNormalMessageCampaign.value && campaignAudienceReadiness.value.outsideWindow) {
+        return NORMAL_MESSAGE_WINDOW_CLOSED_MESSAGE;
+    }
     return "No selected recipients can be scheduled. Check phone numbers.";
 }
 
@@ -5366,12 +6519,24 @@ async function createCampaign() {
         setNotice("Choose at least one campaign recipient.", "error");
         return;
     }
+    if (isTemplateCampaign.value && selectedCampaignTemplate.value && !isValidMetaTemplateName(selectedCampaignTemplate.value.name)) {
+        setNotice('Use the exact Meta template identifier, for example "business_app"; it must start with a lowercase letter and only use lowercase letters, numbers, and underscores.', "error");
+        return;
+    }
     if (isTemplateCampaign.value && !isTemplateApproved(selectedCampaignTemplate.value)) {
         setNotice("Choose a template marked Approved in Meta before scheduling.", "error");
         return;
     }
     if (campaignVariableMismatch.value) {
         setNotice("Campaign variables must match the selected template.", "error");
+        return;
+    }
+    if (selectedCampaignTemplateNeedsHeaderImage.value && !campaignTemplateHeaderImageReady.value) {
+        setNotice("Select the image for this template header.", "error");
+        return;
+    }
+    if (campaignTemplateHeaderImageSizeError.value) {
+        setNotice(campaignTemplateHeaderImageSizeError.value, "error");
         return;
     }
     if (isNormalMessageCampaign.value && campaignMediaLimitErrors.value.length) {
@@ -5399,6 +6564,7 @@ async function createCampaign() {
             templateName: campaignForm.templateName,
             language: campaignForm.language || "en_US",
             variables: splitComma(campaignForm.variablesText),
+            ...templateImagePayload(campaignForm.templateHeaderImage),
             messageBody: campaignForm.messageBody,
             mediaFiles: campaignForm.mediaFiles,
             startAt: dateTimeLocalToIso(campaignForm.startAt),
@@ -5467,12 +6633,13 @@ async function cancelCampaign(campaign) {
 }
 
 function resetCampaignForm() {
-    const template = approvedTemplates.value[0] || templates.value[0] || {};
+    const template = approvedTemplates.value[0] || {};
     campaignForm.name = "";
     campaignForm.mode = defaultCampaignMode;
     campaignForm.templateName = template.name || "";
     campaignForm.language = template.language || "en_US";
     campaignForm.variablesText = "";
+    campaignForm.templateHeaderImage = null;
     campaignForm.messageBody = "";
     clearCampaignMedia();
     campaignForm.startAt = defaultCampaignStart();
@@ -5543,7 +6710,17 @@ function campaignRecipientSummary(campaign = {}) {
     const confirmed = campaignConfirmedSentCount(campaign);
     const problems = campaignProblemCount(campaign);
     const pending = campaignPendingCount(campaign);
-    return `${accepted} API accepted, ${confirmed} WhatsApp sent, ${problems} retry, ${pending} pending`;
+    return `${accepted} API accepted, ${confirmed} confirmed, ${problems} retry, ${pending} pending`;
+}
+
+function campaignWaitingReason(campaign = {}) {
+    const campaignError = cleanDisplayText(campaign.error);
+    if (campaignError) return campaignError;
+    const recipient = campaignRecipients(campaign).find((item) =>
+        cleanDisplayText(item.status).toLowerCase() === "accepted" &&
+        primaryDeliveryReason(item.deliveryDiagnostics)
+    );
+    return recipient ? primaryDeliveryReason(recipient.deliveryDiagnostics) : "";
 }
 
 function campaignRecipientStatusLabel(recipient = {}) {
@@ -5552,7 +6729,7 @@ function campaignRecipientStatusLabel(recipient = {}) {
         scheduled: "Scheduled",
         sending: "Sending",
         accepted: "API accepted",
-        sent: "Sent by WhatsApp",
+        sent: "Confirmed by WhatsApp",
         delivered: "Delivered",
         read: "Read",
         failed: "Needs retry",
@@ -5569,6 +6746,14 @@ function campaignRecipientStatusDate(recipient = {}) {
     if (status === "sent") return recipient.sentAt || recipient.acceptedAt || "";
     if (status === "accepted") return recipient.acceptedAt || "";
     return recipient.scheduledAt || "";
+}
+
+function campaignRecipientReason(recipient = {}) {
+    return cleanDisplayText(recipient.error) || primaryDeliveryReason(recipient.deliveryDiagnostics);
+}
+
+function isCampaignRecipientWaitingReason(recipient = {}) {
+    return Boolean(!cleanDisplayText(recipient.error) && primaryDeliveryReason(recipient.deliveryDiagnostics));
 }
 
 function isScheduledCampaignInQueue(campaign = {}) {
@@ -5771,8 +6956,8 @@ async function copyText(text, successMessage) {
 }
 
 async function copySelectedPhone() {
-    const phone = selectedConversation.value?.phone || selectedConversation.value?.whatsappId || "";
-    await copyText(phone, "Phone number copied.");
+    const identity = conversationDisplayId(selectedConversation.value);
+    await copyText(identity, normalizePhone(identity) ? "Phone number copied." : "WhatsApp user ID copied.");
 }
 
 async function copyPublicWebhookUrl() {
@@ -5799,13 +6984,14 @@ function resetQuickChatForm() {
     quickChat.followUpAt = "";
     quickChat.tagsText = "";
     quickChat.message = manualForm.defaultMessage || "";
-    quickChat.templateName = "";
-    quickChat.templateLanguage = "en_US";
-    quickChat.templateVariablesText = "";
+    applyQuickChatTemplate(approvedTemplates.value[0] || null);
 }
 
 async function openQuickChat() {
     if (!quickChat.message) quickChat.message = manualForm.defaultMessage || "";
+    if (!selectedQuickChatTemplate.value && approvedTemplates.value.length) {
+        applyQuickChatTemplate(approvedTemplates.value[0]);
+    }
     isQuickChatOpen.value = true;
     await nextTick();
     quickChatPhoneInputRef.value?.focus?.();
@@ -5894,12 +7080,12 @@ async function startSelectedContactChat() {
     if (contact) await startChatForContact(contact);
 }
 
-function setQuickChatTemplateFromSelection() {
+function setQuickChatTemplateFromSelection(event) {
     if (templatesFeatureDisabled) return;
-    const template = templates.value.find((item) => item.name === quickChat.templateName);
-    if (!template) return;
-    quickChat.templateLanguage = template.language || "en_US";
-    quickChat.templateVariablesText = defaultTemplateVariableValues(template);
+    const template = templateFromSelectEvent(event) ||
+        findTemplateById(quickChat.templateId, approvedTemplates.value) ||
+        findTemplateByNameLanguage(quickChat.templateName, quickChat.templateLanguage, approvedTemplates.value);
+    applyQuickChatTemplate(template);
 }
 
 function quickChatContactInput() {
@@ -5932,7 +7118,7 @@ async function openQuickChatConversation({ sendTemplate = false } = {}) {
         return;
     }
     if (sendTemplate && !canSendQuickChatTemplate.value) {
-        setNotice("Choose an approved template to send from New Chat.", "error");
+        setNotice(quickChatTemplateDisabledReason.value || "Choose an approved template to send from New Chat.", "error");
         return;
     }
     startingChat.value = true;
@@ -5940,16 +7126,18 @@ async function openQuickChatConversation({ sendTemplate = false } = {}) {
         const result = await crm("ensureConversation", conversationInputFromContact(contactInput));
         await openEnsuredConversation(result, String(quickChat.message || "").trim());
         if (sendTemplate) {
+            const template = selectedQuickChatTemplate.value;
             await crm("sendTemplate", {
                 conversationId: result.conversation.id,
                 contactId: result.contact?.id || result.conversation.contactId,
                 to: contactInput.phone,
-                templateName: quickChat.templateName,
-                language: quickChat.templateLanguage || "en_US",
-                variables: splitComma(quickChat.templateVariablesText),
+                templateName: template.name,
+                language: template.language || quickChat.templateLanguage || "en_US",
+                variables: quickChatTemplateVariableValues.value,
+                ...templateImagePayload(quickChat.templateHeaderImage),
             });
             await refreshAfterMessage();
-            setNotice("Template sent and chat opened.", "success");
+            setNotice("Template accepted by API and chat opened.", "success");
         } else if (!canUseInAppMessaging.value) {
             setNotice("Chat opened. Connect WhatsApp Cloud API to send from the CRM composer.", "success");
         } else {
@@ -5991,22 +7179,167 @@ function cleanDisplayText(value) {
     return String(value ?? "").trim();
 }
 
+function cleanTemplateBodyText(value) {
+    return String(value ?? "")
+        .replace(/\r\n?/g, "\n")
+        .split("\n")
+        .map((line) => line.replace(/[ \t]+$/g, ""))
+        .join("\n")
+        .trim();
+}
+
+function templateLanguageAliasKey(value) {
+    return cleanDisplayText(value)
+        .toLowerCase()
+        .replace(/&/g, " and ")
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+}
+
+function normalizeTemplateLanguageInput(value, fallback = "en_US") {
+    const raw = cleanDisplayText(value || fallback);
+    const alias = templateLanguageAliases.get(templateLanguageAliasKey(raw));
+    if (alias) return alias;
+
+    const text = raw.replace(/-/g, "_");
+    const locale = text.match(/^([A-Za-z]{2,3})_([A-Za-z]{2})$/);
+    if (locale) return `${locale[1].toLowerCase()}_${locale[2].toUpperCase()}`;
+    if (/^[A-Za-z]{2,3}$/.test(text)) return text.toLowerCase();
+    return text || fallback;
+}
+
+function isValidMetaTemplateLanguageCode(value) {
+    return /^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(normalizeTemplateLanguageInput(value));
+}
+
+function customerServiceWindowState(value = {}) {
+    const meta = value?.customerServiceWindow || {};
+    if (typeof meta.active === "boolean") {
+        return {
+            active: meta.active,
+            lastInboundAt: meta.lastInboundAt || value?.lastInboundAt || "",
+            expiresAt: meta.expiresAt || "",
+            requiresTemplate: meta.requiresTemplate !== undefined ? Boolean(meta.requiresTemplate) : !meta.active,
+        };
+    }
+
+    const lastInboundAt = value?.lastInboundAt || "";
+    const lastInboundMs = new Date(lastInboundAt || "").getTime();
+    const ageMs = Date.now() - lastInboundMs;
+    const active = Number.isFinite(lastInboundMs) && ageMs >= 0 && ageMs <= CUSTOMER_SERVICE_WINDOW_MS;
+    return {
+        active,
+        lastInboundAt,
+        expiresAt: Number.isFinite(lastInboundMs) ? new Date(lastInboundMs + CUSTOMER_SERVICE_WINDOW_MS).toISOString() : "",
+        requiresTemplate: !active,
+    };
+}
+
 function isTemplateApproved(template) {
     return Boolean(
         template &&
         cleanDisplayText(template.status).toLowerCase() === "approved" &&
-        template.localDraft !== true
+        template.localDraft !== true &&
+        isValidMetaTemplateName(template.name)
     );
 }
 
+function isValidMetaTemplateName(value) {
+    const name = cleanDisplayText(value);
+    return Boolean(name && META_TEMPLATE_NAME_PATTERN.test(name));
+}
+
+function isMetaSyncedTemplate(template = {}) {
+    return Boolean(template.source === "meta" || template.metaTemplateId || template.metaSyncedAt);
+}
+
+function templateMetaStateLabel(template = {}) {
+    if (!isValidMetaTemplateName(template.name)) return "Invalid Meta name";
+    if (template.localDraft) return "local draft";
+    if (cleanDisplayText(template.status).toLowerCase() === "approved") {
+        return isMetaSyncedTemplate(template) ? "Meta synced" : "Manual approved record";
+    }
+    return "local draft";
+}
+
+function findTemplateById(id, rows = templates.value) {
+    const templateId = cleanDisplayText(id);
+    if (!templateId) return null;
+    return (Array.isArray(rows) ? rows : []).find((template) => cleanDisplayText(template.id) === templateId) || null;
+}
+
+function findTemplateByNameLanguage(name, language, rows = templates.value) {
+    const templateName = cleanDisplayText(name).toLowerCase();
+    const templateLanguage = normalizeTemplateLanguageInput(language || "en_US").toLowerCase();
+    if (!templateName) return null;
+    return rows.find((template) =>
+        cleanDisplayText(template.name).toLowerCase() === templateName &&
+        normalizeTemplateLanguageInput(template.language || "en_US").toLowerCase() === templateLanguage
+    ) || null;
+}
+
+function templateFromSelectEvent(event) {
+    const option = event?.target?.selectedOptions?.[0];
+    const id = option?.dataset?.templateId || event?.target?.value || "";
+    const language = option?.dataset?.language || "";
+    const name = option?.dataset?.templateName || event?.target?.value || "";
+    return findTemplateById(id) ||
+        findTemplateByNameLanguage(name, language) ||
+        null;
+}
+
+function applyTemplateSendTemplate(template = null) {
+    if (!template) {
+        templateSend.templateId = "";
+        templateSend.templateName = "";
+        templateSend.language = "en_US";
+        templateSend.variablesText = "";
+        templateSend.headerImage = null;
+        return;
+    }
+    templateSend.templateId = template.id || "";
+    templateSend.templateName = template.name || "";
+    templateSend.language = template.language || "en_US";
+    templateSend.variablesText = defaultTemplateVariableValues(template);
+    templateSend.headerImage = null;
+}
+
+function applyQuickChatTemplate(template = null) {
+    if (!template) {
+        quickChat.templateId = "";
+        quickChat.templateName = "";
+        quickChat.templateLanguage = "en_US";
+        quickChat.templateVariablesText = "";
+        quickChat.templateHeaderImage = null;
+        return;
+    }
+    quickChat.templateId = template.id || "";
+    quickChat.templateName = template.name || "";
+    quickChat.templateLanguage = template.language || "en_US";
+    quickChat.templateVariablesText = defaultTemplateVariableValues(template);
+    quickChat.templateHeaderImage = null;
+}
+
 function templateBodyParameterCount(body = "") {
-    const indexes = [];
-    String(body || "").replace(/\{\{\s*(\d+)\s*\}\}/g, (_match, rawIndex) => {
-        const index = Number(rawIndex);
-        if (Number.isInteger(index) && index > 0) indexes.push(index);
+    const text = String(body || "");
+    const numberedIndexes = [];
+    const namedTokens = [];
+    text.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_match, rawToken) => {
+        const token = cleanDisplayText(rawToken);
+        if (/^\d+$/.test(token)) {
+            const index = Number(token);
+            if (Number.isInteger(index) && index > 0) numberedIndexes.push(index);
+        } else if (token) {
+            namedTokens.push(token.toLowerCase());
+        }
         return "";
     });
-    return indexes.length ? Math.max(...indexes) : 0;
+    if (numberedIndexes.length) return Math.max(...numberedIndexes);
+    return new Set(namedTokens).size;
+}
+
+function templateBodyCharacterCount(body = "") {
+    return Array.from(cleanTemplateBodyText(body)).length;
 }
 
 function expectedTemplateVariableCount(template = {}) {
@@ -6023,8 +7356,21 @@ function normalizeTemplateVariableLabels(body = "", labels = []) {
     const bodyCount = templateBodyParameterCount(body);
     const cleaned = (Array.isArray(labels) ? labels : []).map(cleanDisplayText).filter(Boolean);
     if (!bodyCount) return cleaned;
+    const bodyNames = [];
+    let hasNumbered = false;
+    String(body || "").replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_match, rawToken) => {
+        const token = cleanDisplayText(rawToken);
+        if (/^\d+$/.test(token)) {
+            hasNumbered = true;
+        } else if (token) {
+            const normalized = token.replace(/[^A-Za-z0-9_]+/g, "_").replace(/^_+|_+$/g, "").toLowerCase();
+            if (normalized && !bodyNames.includes(normalized)) bodyNames.push(normalized);
+        }
+        return "";
+    });
+    if (bodyNames.length && !hasNumbered) return bodyNames;
     return Array.from({ length: bodyCount }, (_item, index) =>
-        cleaned[index] || defaultTemplateVariableName(index)
+        cleaned[index] || bodyNames[index] || defaultTemplateVariableName(index)
     );
 }
 
@@ -6045,9 +7391,21 @@ function displayVariableValue(value, fallback) {
 function renderTemplatePreview(body, values = [], fallback = "No preview available.") {
     const text = cleanDisplayText(body);
     if (!text) return fallback;
-    return text.replace(/\{\{\s*(\d+)\s*\}\}/g, (_match, rawIndex) => {
-        const index = Number(rawIndex);
-        return displayVariableValue(values[index - 1], `variable ${index}`);
+    const namedIndexes = new Map();
+    let nextIndex = 1;
+    return text.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_match, rawToken) => {
+        const token = cleanDisplayText(rawToken);
+        const index = /^\d+$/.test(token)
+            ? Number(token)
+            : (() => {
+                const key = token.toLowerCase();
+                if (!namedIndexes.has(key)) {
+                    namedIndexes.set(key, nextIndex);
+                    nextIndex += 1;
+                }
+                return namedIndexes.get(key);
+            })();
+        return displayVariableValue(values[index - 1] || token, `variable ${index}`);
     });
 }
 
@@ -6310,6 +7668,11 @@ function normalizePhone(value) {
         .replace(/[^\d]/g, "");
     if (digits.startsWith("00")) digits = digits.slice(2);
     return digits.length >= 7 && digits.length <= 15 ? digits : "";
+}
+
+function normalizeWhatsAppUserId(value) {
+    const text = String(value || "").trim();
+    return /^[A-Za-z]{2}(?:\.ENT)?\.[A-Za-z0-9_-]{1,128}$/.test(text) ? text : "";
 }
 
 function clampInteger(value, min, max, fallback) {
@@ -7517,6 +8880,10 @@ th input {
     grid-column: 1 / -1;
     font-style: normal;
     color: #be123c;
+}
+
+.campaign-recipient-row em.delivery-waiting {
+    color: #475569;
 }
 
 .template-row,
@@ -9870,6 +11237,46 @@ tbody tr:hover {
     border-radius: 8px;
     background: #f8fafc;
     padding: 12px;
+}
+
+.template-image-picker {
+    display: grid;
+    grid-template-columns: 22px minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: center;
+    border: 1px solid #d8e0ea;
+    border-radius: 8px;
+    background: #f8fafc;
+    min-height: 48px;
+    padding: 8px 10px;
+}
+
+.template-image-picker.compact {
+    margin-top: 8px;
+}
+
+.template-image-picker strong,
+.template-image-picker small {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.template-image-picker strong {
+    color: #102033;
+    font-size: 0.86rem;
+}
+
+.template-image-picker small {
+    color: #64748b;
+    font-size: 0.78rem;
+    font-weight: 750;
+    margin-top: 2px;
+}
+
+.template-image-picker small.warning {
+    color: #be123c;
 }
 
 .campaign-media-empty,
@@ -12544,6 +13951,71 @@ th {
     font-size: 0.95rem;
 }
 
+.campaign-review-panel {
+    display: grid;
+    grid-template-columns: minmax(0, 1.08fr) minmax(250px, 0.92fr);
+    gap: 14px;
+    align-items: stretch;
+}
+
+.campaign-review-summary {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.campaign-review-summary article,
+.campaign-launch-checklist {
+    border: 1px solid #d7e2ee;
+    border-radius: 8px;
+    background: #ffffff;
+}
+
+.campaign-review-summary article {
+    display: grid;
+    gap: 5px;
+    min-height: 94px;
+    padding: 12px;
+}
+
+.campaign-review-summary span,
+.campaign-review-summary small {
+    color: #64748b;
+    font-weight: 750;
+}
+
+.campaign-review-summary span {
+    font-size: 0.76rem;
+    font-weight: 850;
+    text-transform: uppercase;
+}
+
+.campaign-review-summary strong {
+    color: #0f172a;
+    font-size: 1rem;
+    font-weight: 900;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+}
+
+.campaign-review-summary small {
+    font-size: 0.8rem;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+}
+
+.campaign-launch-checklist {
+    align-content: start;
+    padding: 14px;
+}
+
+@media (max-width: 1180px) {
+    .campaign-review-panel,
+    .campaign-review-summary {
+        grid-template-columns: 1fr;
+    }
+}
+
 .campaign-row-top {
     align-items: flex-start;
 }
@@ -13799,6 +15271,16 @@ th {
     background: #ffffff;
 }
 
+.campaign-submit-wrap small {
+    display: block;
+    margin-top: 8px;
+    color: #64748b;
+    font-size: 0.8rem;
+    font-weight: 700;
+    line-height: 1.35;
+    text-align: center;
+}
+
 .campaign-submit {
     min-height: 52px;
     border-radius: 8px;
@@ -14311,6 +15793,16 @@ th {
     font-size: 0.82rem;
     font-weight: 650;
     line-height: 1.35;
+    overflow-wrap: anywhere;
+}
+
+.campaign-delivery-reason {
+    flex: 1 0 100%;
+    margin: 0;
+    color: #475569;
+    font-size: 0.78rem;
+    font-weight: 750;
+    line-height: 1.4;
     overflow-wrap: anywhere;
 }
 
@@ -15176,6 +16668,16 @@ th {
     margin-top: 6px;
     color: #64748b;
     font-size: 0.72rem;
+}
+
+.delivery-reason {
+    flex: 1 0 100%;
+    color: #475569;
+    font-size: 0.74rem;
+    font-weight: 750;
+    line-height: 1.35;
+    text-align: right;
+    overflow-wrap: anywhere;
 }
 
 .message-media {
@@ -17812,6 +19314,28 @@ th {
     text-transform: uppercase;
 }
 
+.message-bubble.outbound.api-accepted,
+.message-bubble.outbound.accepted {
+    border-color: #bfdbfe;
+    background: #eff6ff;
+    color: #0f172a;
+}
+
+.message-bubble.outbound.failed {
+    border-color: #fecdd3;
+    background: #fff1f2;
+}
+
+.message-copy.status-only {
+    color: #123a6f;
+    font-weight: 900;
+    letter-spacing: 0;
+}
+
+.message-bubble.outbound.failed .message-copy.status-only {
+    color: #9f1239;
+}
+
 .delivery-status {
     display: inline-flex;
     align-items: center;
@@ -17856,6 +19380,286 @@ th {
     border-left-color: #1d5fbf;
 }
 
+/* Current inbox cleanup: one calm two-pane workspace with contained tools. */
+.crm-page-inbox {
+    --inbox-pane-height: clamp(620px, calc(100vh - 210px), 860px);
+    --inbox-list-width: clamp(340px, 28vw, 430px);
+    --inbox-control-height: clamp(158px, 22vh, 230px);
+}
+
+.crm-page-inbox .summary-strip {
+    display: none;
+}
+
+.crm-page-inbox .crm-header {
+    padding: 18px 20px;
+}
+
+.crm-page-inbox .inbox-layout {
+    gap: 12px;
+}
+
+.crm-page-inbox .inbox-command-bar {
+    min-height: 0;
+    padding: 10px 12px;
+    border-color: #d7e2ee;
+    background: #ffffff;
+    box-shadow: none;
+}
+
+.crm-page-inbox .inbox-command-bar h2 {
+    font-size: 1.05rem;
+}
+
+.crm-page-inbox .inbox-command-bar p {
+    margin-top: 2px;
+    font-size: 0.8rem;
+}
+
+.crm-page-inbox .inbox-command-bar .toolbar-actions {
+    gap: 7px;
+}
+
+.crm-page-inbox .quick-chat-card {
+    border-color: #d7e2ee;
+    background: #ffffff;
+    box-shadow: none;
+}
+
+.crm-page-inbox .inbox-workspace-scroll {
+    overflow: hidden;
+    padding: 0;
+    border: 1px solid #cfdbe8;
+    border-radius: 8px;
+    background: #ffffff;
+}
+
+.crm-page-inbox .inbox-workspace {
+    width: 100%;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(320px, var(--inbox-list-width)) minmax(0, 1fr);
+    gap: 0;
+}
+
+.crm-page-inbox .conversation-panel,
+.crm-page-inbox .chat-panel {
+    height: var(--inbox-pane-height);
+    min-height: var(--inbox-pane-height);
+    max-height: var(--inbox-pane-height);
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.crm-page-inbox .conversation-panel {
+    grid-template-rows: auto minmax(0, auto) minmax(0, 1fr);
+    border-right: 1px solid #d7e2ee;
+}
+
+.crm-page-inbox .conversation-panel .panel-heading {
+    min-height: 54px;
+    padding: 10px 12px;
+    background: #ffffff;
+}
+
+.crm-page-inbox .conversation-controls-scroll {
+    max-height: var(--inbox-control-height);
+    overflow-y: auto;
+    border-bottom: 1px solid #d7e2ee;
+    background: #f8fafc;
+}
+
+.crm-page-inbox .filter-stack {
+    padding: 9px 10px;
+    gap: 7px;
+    background: #f8fafc;
+}
+
+.crm-page-inbox .filter-stack input,
+.crm-page-inbox .filter-stack select {
+    min-height: 36px;
+}
+
+.crm-page-inbox .bulk-send-drawer .bulk-send-card {
+    padding: 9px 10px 11px;
+}
+
+.crm-page-inbox .bulk-send-card textarea {
+    min-height: 56px;
+}
+
+.crm-page-inbox .conversation-list {
+    padding: 8px;
+    background: #f5f7fa;
+}
+
+.crm-page-inbox .conversation-list .conversation-row {
+    gap: 7px;
+    margin-bottom: 7px;
+}
+
+.crm-page-inbox .conversation-select,
+.crm-page-inbox .conversation-list .conversation-row .conversation-item {
+    min-height: 74px;
+    border-color: #d7e2ee;
+    background: #ffffff;
+}
+
+.crm-page-inbox .conversation-select {
+    width: 28px;
+}
+
+.crm-page-inbox .conversation-list .conversation-row .conversation-item {
+    padding: 8px 9px;
+}
+
+.crm-page-inbox .conversation-list .chip-row {
+    margin-top: 5px;
+}
+
+.crm-page-inbox .chat-header {
+    min-height: 64px;
+    padding: 10px 14px;
+}
+
+.crm-page-inbox .chat-title .avatar.large {
+    width: 42px;
+    height: 42px;
+    flex-basis: 42px;
+}
+
+.crm-page-inbox .chat-title h2 {
+    font-size: 1rem;
+}
+
+.crm-page-inbox .chat-title p {
+    font-size: 0.8rem;
+}
+
+.crm-page-inbox .chat-triage-bar {
+    gap: 8px;
+    padding: 9px 12px;
+}
+
+.crm-page-inbox .inline-triage-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 7px;
+}
+
+.crm-page-inbox .inline-triage-grid input,
+.crm-page-inbox .inline-triage-grid select {
+    min-height: 34px;
+}
+
+.crm-page-inbox .chat-context-grid {
+    max-height: 210px;
+    overflow-y: auto;
+    padding: 9px 12px;
+}
+
+.crm-page-inbox .chat-workbench,
+.crm-page-inbox .chat-thread {
+    min-height: 0;
+}
+
+.crm-page-inbox .message-list {
+    padding: 16px 18px;
+    background: #f6f8fb;
+}
+
+.crm-page-inbox .message-bubble {
+    max-width: min(76%, 720px);
+    box-shadow: none;
+}
+
+.crm-page-inbox .quick-replies {
+    padding: 8px 12px;
+}
+
+.crm-page-inbox .quick-replies button {
+    min-height: 32px;
+    padding: 6px 10px;
+    font-size: 0.78rem;
+}
+
+.crm-page-inbox .composer {
+    grid-template-columns: minmax(0, 1fr) 116px;
+    gap: 10px;
+    padding: 10px 12px;
+}
+
+.crm-page-inbox .composer-shell textarea {
+    min-height: 54px;
+    max-height: 104px;
+}
+
+@media (max-width: 1180px) {
+    .crm-page-inbox {
+        --inbox-list-width: clamp(310px, 34vw, 380px);
+        --inbox-control-height: 190px;
+    }
+
+    .crm-page-inbox .inline-triage-grid,
+    .crm-page-inbox .chat-context-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 840px) {
+    .crm-page-inbox {
+        --inbox-pane-height: 620px;
+    }
+
+    .crm-page-inbox .inbox-workspace {
+        grid-template-columns: 1fr;
+    }
+
+    .crm-page-inbox .conversation-panel {
+        height: 390px;
+        min-height: 390px;
+        max-height: 390px;
+        border-right: 0;
+        border-bottom: 1px solid #d7e2ee;
+    }
+
+    .crm-page-inbox .chat-panel {
+        height: var(--inbox-pane-height);
+        min-height: var(--inbox-pane-height);
+    }
+}
+
+@media (max-width: 560px) {
+    .crm-page-inbox {
+        --inbox-pane-height: 600px;
+        --inbox-control-height: 180px;
+    }
+
+    .crm-page-inbox .inbox-command-bar,
+    .crm-page-inbox .chat-header {
+        align-items: stretch;
+    }
+
+    .crm-page-inbox .inline-triage-grid,
+    .crm-page-inbox .chat-context-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .crm-page-inbox .conversation-panel {
+        height: 360px;
+        min-height: 360px;
+        max-height: 360px;
+    }
+
+    .crm-page-inbox .message-bubble {
+        max-width: 92%;
+    }
+
+    .crm-page-inbox .composer {
+        grid-template-columns: 1fr;
+    }
+}
+
 @media (max-width: 720px) {
     .api-setup-banner {
         grid-template-columns: auto minmax(0, 1fr);
@@ -17864,6 +19668,3396 @@ th {
     .api-setup-banner > strong {
         grid-column: 1 / -1;
         justify-self: start;
+    }
+}
+
+/* Inbox refresh: denser workbench, visible readiness, and clearer template sending. */
+.crm-page-inbox .inbox-command-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 14px;
+}
+
+.crm-page-inbox .inbox-command-copy {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+}
+
+.crm-page-inbox .inbox-metric-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.crm-page-inbox .inbox-metric-pill {
+    min-height: 30px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+    border: 1px solid #d7e2ee;
+    border-radius: 999px;
+    background: #f8fafc;
+    color: #475569;
+    font-size: 0.76rem;
+    font-weight: 800;
+}
+
+.crm-page-inbox .inbox-metric-pill .app-icon {
+    width: 14px;
+    height: 14px;
+}
+
+.crm-page-inbox .inbox-metric-pill strong {
+    color: #0f172a;
+    font-size: 0.82rem;
+}
+
+.crm-page-inbox .inbox-metric-pill small {
+    color: inherit;
+    font: inherit;
+}
+
+.crm-page-inbox .inbox-metric-pill.green {
+    border-color: #bbf7d0;
+    background: #f0fdf4;
+    color: #166534;
+}
+
+.crm-page-inbox .inbox-metric-pill.amber {
+    border-color: #fed7aa;
+    background: #fff7ed;
+    color: #9a3412;
+}
+
+.crm-page-inbox .inbox-metric-pill.blue {
+    border-color: #bfdbfe;
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+
+.crm-page-inbox .conversation-panel .panel-heading {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+}
+
+.crm-page-inbox .unread-filter-toggle {
+    position: relative;
+    width: 38px;
+    min-width: 38px;
+    min-height: 38px;
+}
+
+.crm-page-inbox .unread-filter-toggle.active {
+    border-color: #12804f;
+    background: #eef9f3;
+    color: #12804f;
+}
+
+.crm-page-inbox .unread-filter-toggle span {
+    position: absolute;
+    top: -6px;
+    right: -6px;
+    min-width: 18px;
+    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 5px;
+    border: 2px solid #ffffff;
+    border-radius: 999px;
+    background: #dc2626;
+    color: #ffffff;
+    font-size: 0.68rem;
+    font-weight: 900;
+}
+
+.crm-page-inbox .conversation-list .conversation-row.selected .conversation-select {
+    border-color: #12804f;
+    background: #eef9f3;
+}
+
+.crm-page-inbox .conversation-time-stack {
+    display: grid;
+    justify-items: end;
+    gap: 4px;
+    flex: 0 0 auto;
+}
+
+.crm-page-inbox .conversation-time-stack em {
+    min-width: 20px;
+    height: 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: #12804f;
+    color: #ffffff;
+    font-size: 0.68rem;
+    font-style: normal;
+    font-weight: 900;
+}
+
+.crm-page-inbox .quick-chat-template {
+    grid-template-columns: minmax(210px, 1.35fr) minmax(190px, 1fr) 96px minmax(190px, 1fr) minmax(170px, 0.9fr) minmax(132px, auto);
+    align-items: end;
+}
+
+.template-inline-status {
+    min-height: 38px;
+    display: flex;
+    align-items: center;
+    padding: 7px 9px;
+    border: 1px solid #d7e2ee;
+    border-radius: 8px;
+    background: #f8fafc;
+    color: #64748b;
+    font-size: 0.76rem;
+    font-weight: 800;
+    line-height: 1.25;
+}
+
+.template-inline-status.ready {
+    border-color: #bbf7d0;
+    background: #f0fdf4;
+    color: #166534;
+}
+
+.template-inline-status.warning {
+    border-color: #fed7aa;
+    background: #fff7ed;
+    color: #9a3412;
+}
+
+.crm-page-inbox .chat-context-grid {
+    display: grid;
+    grid-template-columns: minmax(320px, 1.05fr) minmax(280px, 0.95fr);
+    align-items: stretch;
+}
+
+.crm-page-inbox .template-send-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+}
+
+.template-send-fields {
+    display: grid;
+    grid-template-columns: minmax(190px, 1fr) 102px minmax(180px, 0.95fr);
+    gap: 8px;
+    align-items: end;
+}
+
+.template-send-fields label {
+    min-width: 0;
+    display: grid;
+    gap: 4px;
+}
+
+.template-send-fields label span {
+    color: #64748b;
+    font-size: 0.72rem;
+    font-weight: 850;
+}
+
+.template-preview-card {
+    display: grid;
+    gap: 7px;
+    padding: 10px;
+    border: 1px solid #d7e2ee;
+    border-radius: 8px;
+    background: #f8fafc;
+}
+
+.template-preview-card > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+}
+
+.template-preview-card strong,
+.template-preview-card span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.template-preview-card strong {
+    color: #0f172a;
+    font-size: 0.86rem;
+    font-weight: 850;
+}
+
+.template-preview-card span {
+    color: #64748b;
+    font-size: 0.76rem;
+    font-weight: 800;
+}
+
+.template-preview-card p {
+    margin: 0;
+    color: #334155;
+    font-size: 0.84rem;
+    line-height: 1.38;
+    overflow-wrap: anywhere;
+}
+
+.template-send-status {
+    display: inline-flex;
+    width: fit-content;
+    max-width: 100%;
+    padding: 4px 7px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 900;
+    line-height: 1.2;
+}
+
+.template-send-status.ready {
+    background: #dcfce7;
+    color: #166534;
+}
+
+.template-send-status.warning {
+    background: #ffedd5;
+    color: #9a3412;
+}
+
+.template-send-actions {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.template-send-actions .action-btn {
+    min-height: 38px;
+}
+
+@media (max-width: 1180px) {
+    .crm-page-inbox .quick-chat-template,
+    .template-send-fields,
+    .crm-page-inbox .chat-context-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .crm-page-inbox .quick-chat-template-copy,
+    .template-inline-status,
+    .template-preview-card,
+    .template-send-actions {
+        grid-column: 1 / -1;
+    }
+}
+
+@media (max-width: 720px) {
+    .crm-page-inbox .inbox-command-bar,
+    .crm-page-inbox .quick-chat-template,
+    .template-send-fields,
+    .crm-page-inbox .chat-context-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .crm-page-inbox .inbox-command-bar .toolbar-actions,
+    .template-send-actions {
+        justify-content: stretch;
+    }
+
+    .crm-page-inbox .inbox-command-bar .toolbar-actions > *,
+    .template-send-actions > * {
+        flex: 1 1 auto;
+    }
+}
+
+/* Client-ready polish: final visual layer for handoff-quality CRM screens. */
+.sidebar-top .sidebar-brand {
+    grid-template-columns: 40px minmax(0, 1fr);
+    gap: 9px;
+    padding: 6px;
+}
+
+.sidebar-top .brand-mark {
+    width: 40px;
+    height: 40px;
+}
+
+.sidebar-brand strong {
+    font-size: 0.92rem;
+    letter-spacing: 0;
+}
+
+.sidebar-brand small {
+    font-size: 0.72rem;
+}
+
+.crm-header .subtitle {
+    max-width: 860px;
+    margin: 8px 0 0;
+    color: #526174;
+    font-size: 0.95rem;
+    font-weight: 560;
+    line-height: 1.5;
+}
+
+.metric-icon {
+    width: 42px;
+    height: 42px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+    background: #ecfdf5;
+    color: #0f7a4d;
+}
+
+.contact-overview-grid,
+.analytics-command-center,
+.analytics-insight-grid {
+    display: grid;
+    gap: 12px;
+    margin-bottom: 16px;
+}
+
+.contact-overview-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.contact-overview-card,
+.analytics-command-center .analytics-card,
+.analytics-insight-card,
+.contact-studio {
+    border: 1px solid #d8e2ed;
+    border-radius: 8px;
+    background: #ffffff;
+    box-shadow: 0 10px 26px rgba(15, 23, 42, 0.045);
+}
+
+.contact-overview-card,
+.analytics-command-center .analytics-card {
+    min-width: 0;
+    display: grid;
+    grid-template-columns: 42px minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+    padding: 14px;
+}
+
+.contact-overview-card p,
+.contact-overview-card strong,
+.contact-overview-card small,
+.analytics-command-center .analytics-card p,
+.analytics-command-center .analytics-card strong,
+.analytics-command-center .analytics-card small {
+    display: block;
+    min-width: 0;
+    margin: 0;
+}
+
+.contact-overview-card p,
+.analytics-command-center .analytics-card p,
+.analytics-insight-card span {
+    color: #64748b;
+    font-size: 0.74rem;
+    font-weight: 850;
+    letter-spacing: 0;
+    line-height: 1.25;
+    text-transform: uppercase;
+}
+
+.contact-overview-card strong,
+.analytics-command-center .analytics-card strong {
+    margin-top: 4px;
+    color: #0f172a;
+    font-size: 1.42rem;
+    font-weight: 920;
+    line-height: 1.08;
+}
+
+.contact-overview-card small,
+.analytics-command-center .analytics-card small,
+.analytics-insight-card p {
+    margin-top: 5px;
+    color: #64748b;
+    font-size: 0.8rem;
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+.contact-overview-card.success .metric-icon,
+.analytics-command-center .analytics-card.success .metric-icon,
+.analytics-insight-card.success {
+    border-color: #bbf7d0;
+    background: #f0fdf4;
+}
+
+.contact-overview-card.warning .metric-icon,
+.analytics-command-center .analytics-card.warning .metric-icon,
+.analytics-insight-card.warning {
+    border-color: #fed7aa;
+    background: #fff7ed;
+    color: #9a3412;
+}
+
+.contact-overview-card.danger .metric-icon,
+.analytics-command-center .analytics-card.danger .metric-icon,
+.analytics-insight-card.danger {
+    border-color: #fecdd3;
+    background: #fff1f2;
+    color: #9f1239;
+}
+
+.contact-overview-card.blue .metric-icon,
+.analytics-command-center .analytics-card.blue .metric-icon {
+    border-color: #bfdbfe;
+    background: #eff6ff;
+    color: #1d4ed8;
+}
+
+.contact-overview-card.neutral .metric-icon,
+.analytics-command-center .analytics-card.neutral .metric-icon {
+    background: #f1f5f9;
+    color: #475569;
+}
+
+.contact-studio {
+    display: grid;
+    grid-template-columns: minmax(210px, 0.28fr) minmax(0, 1fr);
+    gap: 16px;
+    align-items: stretch;
+    margin-bottom: 14px;
+    padding: 16px;
+    background:
+        linear-gradient(135deg, rgba(236, 253, 245, 0.64), rgba(239, 246, 255, 0.46)),
+        #ffffff;
+}
+
+.contact-studio-copy {
+    min-width: 0;
+    display: grid;
+    grid-template-columns: 42px minmax(0, 1fr);
+    gap: 12px;
+    align-items: start;
+    padding: 12px;
+    border: 1px solid #dbe6f0;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.78);
+}
+
+.contact-studio-copy strong,
+.contact-studio-copy small {
+    display: block;
+}
+
+.contact-studio-copy strong {
+    color: #0f172a;
+    font-size: 0.96rem;
+    font-weight: 900;
+}
+
+.contact-studio-copy small {
+    margin-top: 5px;
+    color: #64748b;
+    font-size: 0.82rem;
+    font-weight: 650;
+    line-height: 1.4;
+}
+
+.contact-studio .contact-editor {
+    grid-template-columns: repeat(5, minmax(118px, 1fr)) minmax(150px, auto);
+    align-items: end;
+    gap: 10px;
+    margin: 0;
+}
+
+.contact-studio .contact-editor label {
+    min-width: 0;
+    display: grid;
+    gap: 6px;
+}
+
+.contact-editor-actions {
+    display: grid;
+    grid-template-columns: minmax(78px, 1fr) minmax(70px, 0.8fr);
+    gap: 8px;
+}
+
+.contact-editor-actions .primary-btn,
+.contact-editor-actions .secondary-btn {
+    justify-content: center;
+    min-height: 42px;
+}
+
+.contact-filters {
+    align-items: center;
+    border: 1px solid #d8e2ed;
+    border-radius: 8px;
+    background: #ffffff;
+    padding: 10px;
+}
+
+.contact-person-cell {
+    min-width: 220px;
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr);
+    align-items: center;
+    gap: 10px;
+}
+
+.avatar.small {
+    width: 36px;
+    height: 36px;
+    flex-basis: 36px;
+    font-size: 0.78rem;
+}
+
+.contact-person-cell strong,
+.contact-person-cell small {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.contact-person-cell strong {
+    color: #0f172a;
+    font-weight: 850;
+}
+
+.contact-person-cell small,
+.muted-value {
+    color: #64748b;
+    font-size: 0.78rem;
+    font-weight: 650;
+}
+
+.table-chip-row {
+    min-width: 180px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.chip.neutral {
+    background: #f1f5f9;
+    color: #475569;
+}
+
+.polished-empty {
+    display: grid;
+    place-items: center;
+    gap: 8px;
+    border: 1px dashed #cbd5e1;
+    background: #fbfdff;
+    text-align: center;
+}
+
+.polished-empty .app-icon {
+    width: 34px;
+    height: 34px;
+    color: #0f7a4d;
+}
+
+.polished-empty strong {
+    color: #0f172a;
+    font-size: 1rem;
+}
+
+.polished-empty small {
+    max-width: 520px;
+    color: #64748b;
+    font-size: 0.9rem;
+    font-weight: 650;
+    line-height: 1.45;
+}
+
+.analytics-toolbar {
+    align-items: center;
+}
+
+.analytics-command-center {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.analytics-insight-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    margin-bottom: 0;
+}
+
+.analytics-insight-card {
+    min-height: 118px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 14px;
+    border-left: 4px solid #94a3b8;
+}
+
+.analytics-insight-card.primary {
+    border-left-color: #2563eb;
+}
+
+.analytics-insight-card.success {
+    border-left-color: #16a34a;
+}
+
+.analytics-insight-card.warning {
+    border-left-color: #f59e0b;
+}
+
+.analytics-insight-card.danger {
+    border-left-color: #be123c;
+}
+
+.analytics-insight-card strong {
+    display: block;
+    margin-top: 7px;
+    color: #0f172a;
+    font-size: 1.24rem;
+    font-weight: 900;
+    line-height: 1.12;
+}
+
+.analytics-insight-card p {
+    margin-bottom: 0;
+}
+
+@media (max-width: 1280px) {
+    .contact-overview-grid,
+    .analytics-command-center,
+    .analytics-insight-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .contact-studio {
+        grid-template-columns: 1fr;
+    }
+
+    .contact-studio .contact-editor {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .contact-editor-actions {
+        grid-column: 1 / -1;
+        justify-content: end;
+        grid-template-columns: 130px 100px;
+    }
+}
+
+@media (max-width: 760px) {
+    .contact-overview-grid,
+    .analytics-command-center,
+    .analytics-insight-grid,
+    .contact-studio .contact-editor,
+    .contact-filters {
+        grid-template-columns: 1fr;
+    }
+
+    .contact-editor-actions {
+        grid-template-columns: 1fr;
+    }
+
+    .analytics-toolbar,
+    .limits-toolbar {
+        align-items: stretch;
+    }
+}
+
+/* Executive CRM polish: final layer for a cleaner client-facing workspace. */
+.crm-shell {
+    --crm-bg: #f3f6fa;
+    --crm-surface: #ffffff;
+    --crm-raised: #fbfcfe;
+    --crm-border: #d5dfeb;
+    --crm-border-soft: #e7edf4;
+    --crm-text: #101827;
+    --crm-muted: #65758a;
+    --crm-muted-strong: #344256;
+    --crm-green: #0d7a50;
+    --crm-green-dark: #07543a;
+    --crm-blue: #2563b8;
+    --crm-amber: #b15b05;
+    --crm-red: #b4233c;
+    --crm-ink: #253143;
+    --crm-shadow: 0 18px 44px rgba(27, 39, 57, 0.08);
+    --crm-shadow-soft: 0 8px 22px rgba(27, 39, 57, 0.055);
+    min-height: 100vh;
+    background:
+        linear-gradient(180deg, #f7fafc 0%, #eef4f8 42%, #f6f8fb 100%),
+        var(--crm-bg);
+    color: var(--crm-text);
+}
+
+.crm-page {
+    width: min(1560px, calc(100vw - 28px));
+    padding: 24px clamp(16px, 2vw, 32px) 44px;
+}
+
+.crm-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 18px;
+    padding: 22px;
+    border: 1px solid #c9d8e7;
+    background:
+        linear-gradient(135deg, rgba(255, 255, 255, 0.98) 0%, rgba(242, 250, 246, 0.94) 48%, rgba(240, 246, 252, 0.96) 100%);
+    box-shadow: var(--crm-shadow-soft);
+}
+
+.crm-header h1 {
+    margin: 4px 0 0;
+    color: #0d1726;
+    font-size: 2rem;
+    font-weight: 850;
+    line-height: 1.08;
+}
+
+.crm-header .eyebrow,
+.campaign-hero .eyebrow.inline,
+.scheduled-campaigns-header .eyebrow.inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--crm-green-dark);
+    font-size: 0.72rem;
+    font-weight: 850;
+}
+
+.crm-header .subtitle {
+    max-width: 920px;
+    color: #526175;
+    font-size: 0.94rem;
+    line-height: 1.48;
+}
+
+.header-facts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.header-facts span {
+    min-height: 34px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    border: 1px solid #d7e3ef;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.82);
+    color: #4d5f75;
+    padding: 6px 10px;
+    font-size: 0.8rem;
+    font-weight: 700;
+}
+
+.header-facts strong {
+    color: #101827;
+    font-size: 0.95rem;
+}
+
+.header-status {
+    align-items: stretch;
+}
+
+.live-pill,
+.status-box,
+.sync-status,
+.queue-health-pill {
+    border-radius: 8px;
+    box-shadow: none;
+}
+
+.status-box {
+    min-width: 244px;
+    border-color: #bce7cb;
+    background: #f0fdf5;
+}
+
+.status-box .status-label {
+    margin: 0;
+    color: #0d1726;
+    font-size: 0.95rem;
+    font-weight: 850;
+}
+
+.status-box .status-detail {
+    margin: 2px 0 0;
+    color: #5a6b80;
+    font-size: 0.78rem;
+    font-weight: 650;
+}
+
+.notice,
+.live-toast {
+    border-radius: 8px;
+    box-shadow: var(--crm-shadow-soft);
+}
+
+.summary-strip {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin: 14px 0 18px;
+}
+
+.summary-card {
+    min-height: 96px;
+    grid-template-columns: 48px minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+    border: 1px solid var(--crm-border);
+    border-left: 4px solid #94a3b8;
+    border-radius: 8px;
+    background: linear-gradient(180deg, #ffffff 0%, #fbfdff 100%);
+    box-shadow: var(--crm-shadow-soft);
+    padding: 14px;
+}
+
+.summary-card.green {
+    border-left-color: var(--crm-green);
+}
+
+.summary-card.amber {
+    border-left-color: var(--crm-amber);
+}
+
+.summary-card.blue {
+    border-left-color: var(--crm-blue);
+}
+
+.summary-card.ink {
+    border-left-color: var(--crm-ink);
+}
+
+.summary-card > span {
+    width: 44px;
+    height: 44px;
+    border-radius: 8px;
+    background: #edf7f1;
+    color: var(--crm-green);
+}
+
+.summary-card.amber > span {
+    background: #fff7e6;
+    color: var(--crm-amber);
+}
+
+.summary-card.blue > span {
+    background: #eef5ff;
+    color: var(--crm-blue);
+}
+
+.summary-card.ink > span {
+    background: #eef2f7;
+    color: var(--crm-ink);
+}
+
+.summary-card p,
+.summary-card strong,
+.summary-card small {
+    display: block;
+    margin: 0;
+    min-width: 0;
+}
+
+.summary-card p {
+    color: #5c6f86;
+    font-size: 0.72rem;
+    font-weight: 850;
+    line-height: 1.24;
+    text-transform: uppercase;
+}
+
+.summary-card strong {
+    margin-top: 4px;
+    color: #0d1726;
+    font-size: 1.48rem;
+    font-weight: 900;
+    line-height: 1.02;
+}
+
+.summary-card small {
+    margin-top: 5px;
+    color: #69798d;
+    font-size: 0.78rem;
+    font-weight: 620;
+    line-height: 1.28;
+}
+
+.panel,
+.professional-surface,
+.conversation-panel,
+.chat-panel,
+.usage-panel,
+.quick-chat-card,
+.inbox-command-bar,
+.contact-studio,
+.template-library,
+.template-form,
+.campaign-control-panel,
+.campaign-queue-panel {
+    border: 1px solid var(--crm-border);
+    border-radius: 8px;
+    background: var(--crm-surface);
+    box-shadow: var(--crm-shadow-soft);
+}
+
+.panel {
+    padding: 20px;
+}
+
+.section-toolbar h2,
+.inbox-command-bar h2,
+.scheduled-campaigns-header h2,
+.campaign-hero h2,
+.coming-soon-copy h2 {
+    color: #0d1726;
+    font-weight: 850;
+    line-height: 1.14;
+}
+
+.section-toolbar p,
+.inbox-command-bar p,
+.scheduled-campaigns-header p:not(.eyebrow) {
+    color: #607189;
+    font-weight: 610;
+    line-height: 1.45;
+}
+
+input,
+select,
+textarea {
+    min-height: 42px;
+    border-color: #c8d5e3;
+    border-radius: 8px;
+    color: #101827;
+    font-weight: 560;
+}
+
+textarea {
+    line-height: 1.45;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+    border-color: var(--crm-green);
+    box-shadow: 0 0 0 3px rgba(13, 122, 80, 0.14);
+}
+
+.primary-btn,
+.secondary-btn,
+.danger-btn,
+.text-btn,
+.quick-replies button,
+.sidebar-nav button {
+    border-radius: 8px;
+    font-weight: 760;
+}
+
+.primary-btn {
+    background: linear-gradient(135deg, #0d7a50 0%, #0f6f63 100%);
+    box-shadow: 0 10px 20px rgba(13, 122, 80, 0.16);
+}
+
+.secondary-btn {
+    border: 1px solid #c8d5e3;
+    background: #ffffff;
+    color: #253143;
+}
+
+.danger-btn {
+    background: #b4233c;
+}
+
+.icon-btn {
+    width: 40px;
+    min-width: 40px;
+    min-height: 40px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+}
+
+.action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+}
+
+.crm-sidebar {
+    background:
+        linear-gradient(180deg, #101827 0%, #122033 50%, #063b32 100%);
+    box-shadow: 10px 0 32px rgba(15, 23, 42, 0.12);
+}
+
+.sidebar-brand strong {
+    color: #ffffff;
+    font-weight: 850;
+}
+
+.sidebar-brand small,
+.sidebar-status small {
+    color: #a8b6c8;
+}
+
+.sidebar-nav {
+    gap: 6px;
+}
+
+.sidebar-nav button {
+    min-height: 46px;
+    border: 1px solid transparent;
+    color: #d3dce8;
+}
+
+.sidebar-nav button:hover {
+    border-color: rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.06);
+    color: #ffffff;
+}
+
+.sidebar-nav button.active {
+    border-color: rgba(187, 247, 208, 0.9);
+    background: #ffffff;
+    color: var(--crm-green-dark);
+}
+
+.sidebar-status {
+    border: 1px solid rgba(203, 213, 225, 0.18);
+    border-radius: 8px;
+    background: rgba(15, 23, 42, 0.48);
+}
+
+.setup-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(360px, 0.36fr);
+    gap: 18px;
+    align-items: start;
+}
+
+.setup-main,
+.setup-side {
+    min-width: 0;
+}
+
+.api-setup-banner {
+    min-height: 138px;
+    border: 1px solid #c9ddec;
+    background:
+        linear-gradient(135deg, rgba(255, 255, 255, 0.98) 0%, rgba(240, 253, 244, 0.82) 48%, rgba(239, 246, 255, 0.96) 100%);
+    box-shadow: var(--crm-shadow-soft);
+}
+
+.api-setup-banner h2 {
+    color: #0d1726;
+    font-size: 1.36rem;
+    font-weight: 880;
+}
+
+.api-setup-banner > strong {
+    border: 1px solid #bce7cb;
+    background: #ecfdf5;
+    color: var(--crm-green-dark);
+}
+
+.setup-side {
+    position: sticky;
+    top: 22px;
+    padding: 18px;
+}
+
+.setup-side > h3,
+.webhook-health-head h3,
+.account-name-head h3,
+.profile-photo-box h3,
+.test-message-box h3 {
+    margin: 0;
+    color: #0d1726;
+    font-size: 0.95rem;
+    font-weight: 850;
+}
+
+.status-list {
+    gap: 8px;
+}
+
+.status-list p,
+.profile-facts p {
+    min-height: 42px;
+    display: grid;
+    grid-template-columns: minmax(96px, 0.5fr) minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+    border: 1px solid var(--crm-border-soft);
+    border-radius: 8px;
+    background: #fbfcfe;
+    padding: 9px 10px;
+}
+
+.status-list strong,
+.profile-facts strong {
+    color: #172033;
+    font-size: 0.82rem;
+    font-weight: 760;
+}
+
+.webhook-status-row {
+    grid-template-columns: minmax(96px, 0.5fr) minmax(0, 1fr) 34px !important;
+}
+
+.ngrok-tunnel-box,
+.webhook-health-box,
+.account-name-box,
+.profile-photo-box,
+.test-message-box {
+    border-top-color: var(--crm-border);
+}
+
+.inbox-command-bar {
+    padding: 16px;
+    margin-bottom: 14px;
+}
+
+.inbox-metric-row {
+    gap: 8px;
+}
+
+.inbox-metric-pill {
+    border: 1px solid #d6e1ed;
+    background: #ffffff;
+}
+
+.crm-page-inbox .inbox-workspace {
+    gap: 14px;
+}
+
+.crm-page-inbox .conversation-panel,
+.crm-page-inbox .chat-panel {
+    overflow: hidden;
+}
+
+.crm-page-inbox .conversation-panel .panel-heading {
+    min-height: 64px;
+    border-bottom: 1px solid var(--crm-border-soft);
+    padding-bottom: 12px;
+}
+
+.conversation-filter-drawer,
+.bulk-send-drawer,
+.chat-context-drawer {
+    border: 1px solid var(--crm-border-soft);
+    border-radius: 8px;
+    background: #fbfcfe;
+}
+
+.conversation-filter-drawer > summary,
+.bulk-send-drawer > summary,
+.chat-context-drawer > summary {
+    min-height: 42px;
+    padding: 9px 11px;
+    color: #26354a;
+    font-weight: 780;
+}
+
+.conversation-list .conversation-row {
+    gap: 8px;
+}
+
+.conversation-list .conversation-item {
+    border-color: var(--crm-border-soft);
+    background: #ffffff;
+    box-shadow: none;
+}
+
+.conversation-list .conversation-item:hover {
+    border-color: #c4d6e8;
+    background: #f8fbff;
+}
+
+.conversation-list .conversation-item.active {
+    border-color: #8bd8aa;
+    background: #f0fdf5;
+    box-shadow: inset 4px 0 0 var(--crm-green);
+}
+
+.chat-header {
+    background: #ffffff;
+}
+
+.chat-triage-bar {
+    border-top: 1px solid var(--crm-border-soft);
+    border-bottom: 1px solid var(--crm-border-soft);
+    background: #f8fafc;
+}
+
+.chat-context-grid,
+.inline-triage-grid {
+    gap: 10px;
+}
+
+.detail-card,
+.team-notes,
+.template-send-card {
+    border: 1px solid var(--crm-border-soft);
+    border-radius: 8px;
+    background: #ffffff;
+}
+
+.message-list {
+    background:
+        linear-gradient(135deg, rgba(255, 255, 255, 0.72), rgba(248, 250, 252, 0.58)),
+        repeating-linear-gradient(135deg, rgba(37, 99, 184, 0.035) 0 12px, transparent 12px 24px),
+        #eef4f8;
+}
+
+.message-bubble {
+    border-color: #d6e1eb;
+    background: #ffffff;
+}
+
+.message-bubble.outbound {
+    border-color: #9ee6b8;
+    background: #dcfce7;
+}
+
+.quick-replies button {
+    border: 1px solid #bfdbfe;
+    background: #eff6ff;
+}
+
+.composer {
+    border-top-color: var(--crm-border-soft);
+}
+
+.contact-overview-card,
+.analytics-command-center .analytics-card,
+.analytics-insight-card,
+.template-row,
+.scheduled-campaign-card,
+.campaign-row,
+.campaign-workflow-section,
+.campaign-source-panel,
+.campaign-contact-picker,
+.campaign-preview-panel,
+.campaign-media-panel,
+.campaign-review-summary article,
+.campaign-launch-checklist {
+    border-color: var(--crm-border);
+    box-shadow: var(--crm-shadow-soft);
+}
+
+.contact-studio {
+    background:
+        linear-gradient(135deg, rgba(240, 253, 244, 0.58), rgba(239, 246, 255, 0.42)),
+        #ffffff;
+}
+
+.contact-filters {
+    border-color: var(--crm-border);
+    box-shadow: var(--crm-shadow-soft);
+}
+
+.table-wrap {
+    border-color: var(--crm-border);
+    box-shadow: var(--crm-shadow-soft);
+}
+
+thead th {
+    background: #f4f7fb;
+    color: #516176;
+    font-weight: 850;
+}
+
+tbody tr:hover {
+    background: #f8fbff;
+}
+
+.campaigns-grid {
+    grid-template-columns: minmax(500px, 1fr) minmax(430px, 0.82fr);
+    gap: 20px;
+}
+
+.campaign-control-panel,
+.campaign-queue-panel {
+    padding: 16px;
+}
+
+.campaign-hero {
+    border-color: #d2e1ef;
+    background:
+        linear-gradient(135deg, #ffffff 0%, #f7fbff 50%, #eef9f3 100%);
+}
+
+.campaign-hero h2 {
+    font-size: 1.48rem;
+}
+
+.campaign-hero-metrics span,
+.campaign-insights article,
+.campaign-queue-overview article,
+.campaign-review-summary article {
+    border-radius: 8px;
+}
+
+.campaign-workflow-section {
+    padding: 16px;
+    background: #fbfcfe;
+}
+
+.campaign-section-index {
+    background: #0f1d2e;
+}
+
+.campaign-delivery-panel,
+.campaign-preview-panel,
+.campaign-source-panel,
+.campaign-contact-picker,
+.campaign-review-panel {
+    border-color: var(--crm-border);
+}
+
+.campaign-mode-toggle button {
+    border-color: #cbd9e7;
+}
+
+.campaign-mode-toggle button.active {
+    border-color: #86d7a7;
+    background: #eefbf4;
+}
+
+.campaign-submit {
+    min-height: 52px;
+}
+
+.scheduled-campaign-card {
+    border-left-width: 4px;
+    background: #ffffff;
+}
+
+.scheduled-card-icon,
+.queue-stat-icon,
+.metric-icon {
+    border-radius: 8px;
+}
+
+.campaign-archive-block > summary {
+    border-color: var(--crm-border);
+    background: #fbfcfe;
+}
+
+.template-library,
+.template-form {
+    padding: 16px;
+}
+
+.template-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(120px, auto);
+    align-items: start;
+}
+
+.template-row-header {
+    min-width: 0;
+}
+
+.template-row-header p {
+    color: #53647a;
+    line-height: 1.45;
+}
+
+.template-stats article {
+    border-color: var(--crm-border);
+    background: #fbfcfe;
+}
+
+.template-preview-panel {
+    border-color: var(--crm-border);
+}
+
+.feature-coming-soon-state {
+    border: 1px solid var(--crm-border);
+    border-radius: 8px;
+    background:
+        linear-gradient(135deg, rgba(255, 255, 255, 0.98), rgba(248, 250, 252, 0.95));
+    box-shadow: var(--crm-shadow-soft);
+}
+
+.analytics-command-center,
+.analytics-insight-grid,
+.contact-overview-grid,
+.limit-health-strip,
+.limits-panel .limit-overview-grid {
+    gap: 12px;
+}
+
+.analytics-command-center .analytics-card,
+.contact-overview-card {
+    min-height: 112px;
+}
+
+.analytics-command-center .analytics-card strong,
+.contact-overview-card strong {
+    font-size: 1.34rem;
+}
+
+.analytics-insight-card {
+    background: #ffffff;
+}
+
+.limits-panel .limit-overview-grid,
+.limit-health-strip {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.limit-health-card,
+.limit-card,
+.usage-panel {
+    border-color: var(--crm-border);
+    box-shadow: var(--crm-shadow-soft);
+}
+
+.parameter-row {
+    grid-template-columns: minmax(150px, 0.46fr) minmax(0, 1fr);
+}
+
+.empty-state {
+    border-color: #c6d3e2;
+    background: #fbfdff;
+    color: #62748a;
+}
+
+@media (max-width: 1280px) {
+    .summary-strip,
+    .limits-panel .limit-overview-grid,
+    .limit-health-strip {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .campaigns-grid,
+    .setup-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .setup-side {
+        position: static;
+    }
+}
+
+@media (max-width: 760px) {
+    .crm-page {
+        width: min(100vw - 20px, 100%);
+        padding: 14px 10px 28px;
+    }
+
+    .crm-header {
+        grid-template-columns: 1fr;
+        padding: 18px;
+    }
+
+    .crm-header h1 {
+        font-size: 1.62rem;
+    }
+
+    .summary-strip,
+    .limits-panel .limit-overview-grid,
+    .limit-health-strip,
+    .campaign-review-summary,
+    .template-row {
+        grid-template-columns: 1fr;
+    }
+
+    .summary-card {
+        min-height: 86px;
+    }
+
+    .status-box,
+    .live-pill,
+    .sync-status,
+    .toolbar-actions > *,
+    .header-actions > * {
+        width: 100%;
+    }
+
+    .status-list p,
+    .webhook-status-row {
+        grid-template-columns: 1fr !important;
+    }
+
+    .webhook-status-row button {
+        justify-self: end;
+    }
+
+    .campaign-control-panel,
+    .campaign-queue-panel,
+    .template-library,
+    .template-form {
+        padding: 14px;
+    }
+}
+
+/* Professional CRM refinement: final overrides for the WhatsApp workspace. */
+.crm-shell {
+    --crm-bg: #f4f7fb;
+    --crm-surface: #ffffff;
+    --crm-raised: #f9fbfd;
+    --crm-border: #cbd8e6;
+    --crm-border-soft: #e3ebf3;
+    --crm-text: #0f172a;
+    --crm-muted: #5f7085;
+    --crm-green: #08764b;
+    --crm-green-soft: #ecfdf3;
+    --crm-blue: #245db5;
+    --crm-blue-soft: #eef5ff;
+    --crm-amber: #a95408;
+    --crm-amber-soft: #fff7e6;
+    --crm-shadow-soft: 0 10px 28px rgba(18, 28, 45, 0.07);
+    background: var(--crm-bg);
+}
+
+.crm-page {
+    width: min(1580px, calc(100vw - 32px));
+}
+
+.crm-header {
+    border-color: var(--crm-border);
+    background: #ffffff;
+    box-shadow: var(--crm-shadow-soft);
+}
+
+.crm-header h1 {
+    font-size: 2rem;
+    font-weight: 860;
+}
+
+.crm-header .subtitle {
+    max-width: 880px;
+    color: var(--crm-muted);
+}
+
+.header-facts span {
+    border-color: var(--crm-border-soft);
+    background: var(--crm-raised);
+    color: #425268;
+    font-variant-numeric: tabular-nums;
+}
+
+.header-facts strong {
+    min-width: 2ch;
+    color: var(--crm-text);
+    text-align: right;
+}
+
+.live-pill {
+    border: 1px solid var(--crm-border-soft);
+    background: #ffffff;
+}
+
+.status-box {
+    border-color: #b6e3c8;
+    background: var(--crm-green-soft);
+}
+
+.summary-card {
+    border-color: var(--crm-border);
+    background: #ffffff;
+}
+
+.summary-card strong,
+.inbox-metric-pill strong,
+.conversation-time-stack em {
+    font-variant-numeric: tabular-nums;
+}
+
+.primary-btn {
+    background: #08764b;
+    box-shadow: 0 8px 18px rgba(8, 118, 75, 0.16);
+}
+
+.primary-btn:hover:not(:disabled) {
+    background: #06633f;
+}
+
+.secondary-btn {
+    border-color: var(--crm-border);
+    background: #ffffff;
+}
+
+.secondary-btn:hover:not(:disabled) {
+    border-color: #aebfd0;
+    background: #f7fafc;
+}
+
+.crm-page-inbox {
+    --inbox-pane-height: clamp(650px, calc(100vh - 196px), 900px);
+    --inbox-list-width: clamp(360px, 28vw, 440px);
+}
+
+.crm-page-inbox .crm-header {
+    margin-bottom: 12px;
+}
+
+.crm-page-inbox .inbox-command-bar {
+    border-color: var(--crm-border);
+    box-shadow: var(--crm-shadow-soft);
+}
+
+.crm-page-inbox .inbox-metric-pill {
+    min-height: 42px;
+    border-color: var(--crm-border-soft);
+    border-radius: 8px;
+    background: #ffffff;
+}
+
+.crm-page-inbox .inbox-metric-pill.green {
+    background: var(--crm-green-soft);
+}
+
+.crm-page-inbox .inbox-metric-pill.amber {
+    background: var(--crm-amber-soft);
+}
+
+.crm-page-inbox .inbox-metric-pill.blue {
+    background: var(--crm-blue-soft);
+}
+
+.crm-page-inbox .inbox-workspace-scroll {
+    border-color: var(--crm-border);
+    box-shadow: var(--crm-shadow-soft);
+}
+
+.crm-page-inbox .conversation-panel {
+    background: #f8fafc;
+}
+
+.crm-page-inbox .conversation-panel .panel-heading {
+    background: #ffffff;
+}
+
+.crm-page-inbox .conversation-controls-scroll {
+    border-bottom-color: var(--crm-border-soft);
+    background: #f8fafc;
+}
+
+.crm-page-inbox .conversation-list {
+    background: #f5f8fb;
+}
+
+.crm-page-inbox .conversation-select,
+.crm-page-inbox .conversation-list .conversation-row .conversation-item {
+    border-color: var(--crm-border-soft);
+    background: #ffffff;
+}
+
+.crm-page-inbox .conversation-list .conversation-row .conversation-item:hover {
+    border-color: #b8c9da;
+    background: #fbfdff;
+}
+
+.crm-page-inbox .conversation-list .conversation-item.active {
+    border-color: #9bddb7;
+    background: var(--crm-green-soft);
+    box-shadow: inset 4px 0 0 var(--crm-green);
+}
+
+.crm-page-inbox .conversation-list .conversation-item.unread:not(.active) {
+    border-left: 4px solid var(--crm-amber);
+}
+
+.crm-page-inbox .conversation-top strong,
+.crm-page-inbox .chat-title h2 {
+    color: var(--crm-text);
+    font-weight: 850;
+}
+
+.crm-page-inbox .conversation-copy p,
+.crm-page-inbox .chat-title p {
+    color: var(--crm-muted);
+}
+
+.crm-page-inbox .chat-panel {
+    background: #ffffff;
+}
+
+.crm-page-inbox .chat-header {
+    border-bottom: 1px solid var(--crm-border-soft);
+    background: #ffffff;
+}
+
+.crm-page-inbox .chat-triage-bar {
+    background: #f8fafc;
+}
+
+.crm-page-inbox .chat-context-drawer {
+    border-color: var(--crm-border-soft);
+    background: #ffffff;
+}
+
+.crm-page-inbox .message-list {
+    background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.76), rgba(246, 248, 251, 0.9)),
+        #eef3f8;
+}
+
+.crm-page-inbox .message-bubble {
+    border-color: #d4e0eb;
+    background: #ffffff;
+    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.06);
+}
+
+.crm-page-inbox .message-bubble.outbound {
+    border-color: #9be1b6;
+    background: #e2f8eb;
+}
+
+.crm-page-inbox .message-meta {
+    color: #68798d;
+}
+
+.crm-page-inbox .quick-replies {
+    border-top-color: var(--crm-border-soft);
+    background: #ffffff;
+}
+
+.crm-page-inbox .quick-replies button {
+    border-color: #c8dcf8;
+    background: var(--crm-blue-soft);
+    color: #1f4f96;
+}
+
+.crm-page-inbox .composer {
+    border-top-color: var(--crm-border-soft);
+    background: #ffffff;
+}
+
+.crm-page-inbox .composer-shell textarea {
+    border-color: var(--crm-border);
+    background: #fbfdff;
+}
+
+.crm-page-inbox .detail-card,
+.crm-page-inbox .team-notes,
+.crm-page-inbox .template-send-card {
+    border-color: var(--crm-border);
+    box-shadow: none;
+}
+
+@media (max-width: 1180px) {
+    .crm-page-inbox {
+        --inbox-list-width: clamp(320px, 34vw, 390px);
+    }
+}
+
+@media (max-width: 900px) {
+    .crm-page {
+        width: min(100vw - 20px, 100%);
+    }
+
+    .crm-header {
+        grid-template-columns: 1fr;
+    }
+
+    .crm-page-inbox .inbox-workspace {
+        grid-template-columns: 1fr;
+    }
+
+    .crm-page-inbox .conversation-panel,
+    .crm-page-inbox .chat-panel {
+        height: auto;
+        min-height: auto;
+        max-height: none;
+    }
+
+    .crm-page-inbox .conversation-panel {
+        border-right: 0;
+        border-bottom: 1px solid var(--crm-border);
+    }
+
+    .crm-page-inbox .conversation-list {
+        max-height: 420px;
+    }
+}
+
+@media (max-width: 640px) {
+    .header-facts,
+    .crm-page-inbox .inbox-metric-row {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .header-facts span {
+        justify-content: space-between;
+    }
+
+    .crm-page-inbox .message-bubble {
+        max-width: 94%;
+    }
+}
+
+/* CRM clarity refresh: final surface pass for inbox, templates, and operational screens. */
+.crm-shell {
+    --clarity-text: #111827;
+    --clarity-muted: #5f6f84;
+    --clarity-border: #d2deea;
+    --clarity-soft-border: #e5edf5;
+    --clarity-raised: #f8fafc;
+    --clarity-green: #0b7a4d;
+    --clarity-green-soft: #eefbf4;
+    --clarity-blue: #245fb7;
+    --clarity-blue-soft: #eef5ff;
+    --clarity-amber: #a95408;
+    --clarity-amber-soft: #fff7e8;
+    --clarity-red: #b4233c;
+    --clarity-shadow: 0 14px 36px rgba(18, 28, 45, 0.07);
+    background:
+        linear-gradient(180deg, #f6f9fc 0%, #eef4f8 46%, #f7f9fc 100%);
+}
+
+.crm-page {
+    width: min(1600px, calc(100vw - 30px));
+}
+
+.crm-header,
+.panel,
+.professional-surface,
+.summary-card,
+.contact-overview-card,
+.analytics-command-center .analytics-card,
+.analytics-insight-card,
+.limit-health-card,
+.limit-card,
+.usage-panel,
+.campaign-control-panel,
+.campaign-queue-panel,
+.template-library,
+.template-form,
+.contact-studio,
+.table-wrap {
+    border-color: var(--clarity-border);
+    box-shadow: var(--clarity-shadow);
+}
+
+.crm-header {
+    background:
+        linear-gradient(135deg, rgba(255, 255, 255, 0.98) 0%, rgba(244, 250, 252, 0.96) 56%, rgba(238, 251, 244, 0.92) 100%);
+}
+
+.crm-header h1,
+.section-toolbar h2,
+.section-toolbar h3,
+.inbox-command-bar h2,
+.template-form-header h3 {
+    letter-spacing: 0;
+}
+
+.section-toolbar {
+    align-items: flex-start;
+    gap: 14px;
+}
+
+.section-toolbar > div:first-child,
+.template-form-header > div,
+.inbox-command-copy,
+.campaign-hero-copy {
+    min-width: 0;
+}
+
+.toolbar-actions,
+.row-actions,
+.header-actions,
+.date-filters {
+    flex-wrap: wrap;
+}
+
+.primary-btn,
+.secondary-btn,
+.danger-btn,
+.text-btn {
+    white-space: nowrap;
+}
+
+.secondary-btn:focus-visible,
+.primary-btn:focus-visible,
+.text-btn:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+    outline: 2px solid rgba(36, 95, 183, 0.32);
+    outline-offset: 2px;
+}
+
+.crm-page-inbox {
+    --inbox-pane-height: clamp(670px, calc(100vh - 220px), 930px);
+    --inbox-list-width: clamp(370px, 29vw, 470px);
+    --inbox-control-height: clamp(168px, 22vh, 236px);
+}
+
+.crm-page-inbox .summary-strip {
+    display: none;
+}
+
+.crm-page-inbox .inbox-layout {
+    display: grid;
+    gap: 12px;
+}
+
+.crm-page-inbox .inbox-command-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 16px;
+    align-items: center;
+    margin: 0;
+    padding: 16px;
+    border: 1px solid var(--clarity-border);
+    border-left: 4px solid var(--clarity-green);
+    background:
+        linear-gradient(135deg, #ffffff 0%, #fbfdff 58%, #f1fbf5 100%);
+    box-shadow: var(--clarity-shadow);
+}
+
+.crm-page-inbox .inbox-command-copy {
+    display: grid;
+    gap: 8px;
+}
+
+.crm-page-inbox .inbox-command-bar h2 {
+    margin: 0;
+    color: var(--clarity-text);
+    font-size: 1.16rem;
+    font-weight: 900;
+}
+
+.crm-page-inbox .inbox-command-bar p {
+    margin: 0;
+    color: var(--clarity-muted);
+    font-size: 0.86rem;
+    font-weight: 650;
+}
+
+.crm-page-inbox .inbox-metric-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(112px, 1fr));
+    gap: 8px;
+}
+
+.crm-page-inbox .inbox-metric-pill {
+    min-width: 0;
+    min-height: 46px;
+    display: grid;
+    grid-template-columns: 28px minmax(0, auto) minmax(0, 1fr);
+    align-items: center;
+    gap: 7px;
+    padding: 8px 10px;
+    border: 1px solid var(--clarity-soft-border);
+    border-radius: 8px;
+    background: #ffffff;
+    color: #48596e;
+}
+
+.crm-page-inbox .inbox-metric-pill .app-icon {
+    width: 17px;
+    height: 17px;
+}
+
+.crm-page-inbox .inbox-metric-pill strong {
+    color: var(--clarity-text);
+    font-size: 1rem;
+    font-weight: 900;
+    line-height: 1;
+}
+
+.crm-page-inbox .inbox-metric-pill small {
+    min-width: 0;
+    overflow: hidden;
+    color: inherit;
+    font-size: 0.72rem;
+    font-weight: 850;
+    line-height: 1.15;
+    text-overflow: ellipsis;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.crm-page-inbox .inbox-metric-pill.green {
+    border-color: #b9e8cb;
+    background: var(--clarity-green-soft);
+    color: #12623f;
+}
+
+.crm-page-inbox .inbox-metric-pill.amber {
+    border-color: #f6d69d;
+    background: var(--clarity-amber-soft);
+    color: #8f3f07;
+}
+
+.crm-page-inbox .inbox-metric-pill.blue {
+    border-color: #bed5fb;
+    background: var(--clarity-blue-soft);
+    color: #1e4f97;
+}
+
+.crm-page-inbox .inbox-command-bar .toolbar-actions {
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.crm-page-inbox .inbox-command-bar .sync-status {
+    min-height: 40px;
+    border: 1px solid #bed5fb;
+    background: #f3f8ff;
+    color: #1f4f96;
+}
+
+.inbox-state-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.inbox-state-strip > span {
+    min-width: 0;
+    min-height: 58px;
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    align-items: center;
+    column-gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--clarity-soft-border);
+    border-radius: 8px;
+    background: #ffffff;
+    box-shadow: 0 8px 20px rgba(18, 28, 45, 0.045);
+}
+
+.inbox-state-strip .app-icon {
+    grid-row: 1 / span 2;
+    width: 34px;
+    height: 34px;
+    padding: 8px;
+    border-radius: 8px;
+    background: var(--clarity-blue-soft);
+    color: var(--clarity-blue);
+}
+
+.inbox-state-strip small,
+.inbox-state-strip strong {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.inbox-state-strip small {
+    color: #6b7b8f;
+    font-size: 0.72rem;
+    font-weight: 850;
+    text-transform: uppercase;
+}
+
+.inbox-state-strip strong {
+    color: var(--clarity-text);
+    font-size: 0.9rem;
+    font-weight: 850;
+}
+
+.crm-page-inbox .quick-chat-card {
+    display: grid;
+    gap: 14px;
+    padding: 16px;
+    border-color: var(--clarity-border);
+    background: #ffffff;
+    box-shadow: var(--clarity-shadow);
+}
+
+.crm-page-inbox .quick-chat-header {
+    align-items: center;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--clarity-soft-border);
+}
+
+.crm-page-inbox .quick-chat-title {
+    min-width: 0;
+}
+
+.crm-page-inbox .quick-chat-fields {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.crm-page-inbox .quick-chat-fields label,
+.crm-page-inbox .template-send-fields label,
+.template-form label,
+.contact-studio .contact-editor label {
+    min-width: 0;
+}
+
+.crm-page-inbox .quick-chat-template {
+    display: grid;
+    grid-template-columns: minmax(220px, 1.2fr) minmax(190px, 1fr) 100px minmax(180px, 1fr) minmax(160px, 0.85fr) minmax(136px, auto);
+    gap: 10px;
+    align-items: end;
+    padding: 12px;
+    border: 1px solid var(--clarity-soft-border);
+    border-radius: 8px;
+    background: var(--clarity-raised);
+}
+
+.crm-page-inbox .quick-chat-actions {
+    justify-content: flex-end;
+}
+
+.crm-page-inbox .inbox-workspace-scroll {
+    overflow: hidden;
+    border: 1px solid var(--clarity-border);
+    border-radius: 8px;
+    background: #ffffff;
+    box-shadow: var(--clarity-shadow);
+}
+
+.crm-page-inbox .inbox-workspace {
+    width: 100%;
+    display: grid;
+    grid-template-columns: minmax(340px, var(--inbox-list-width)) minmax(0, 1fr);
+    gap: 0;
+}
+
+.crm-page-inbox .conversation-panel,
+.crm-page-inbox .chat-panel {
+    height: var(--inbox-pane-height);
+    min-height: var(--inbox-pane-height);
+    max-height: var(--inbox-pane-height);
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.crm-page-inbox .conversation-panel {
+    display: grid;
+    grid-template-rows: auto minmax(0, auto) minmax(0, 1fr);
+    border-right: 1px solid var(--clarity-border);
+    background: #f6f9fc;
+}
+
+.crm-page-inbox .conversation-panel .panel-heading {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    min-height: 66px;
+    padding: 14px;
+    border-bottom: 1px solid var(--clarity-soft-border);
+    background: #ffffff;
+}
+
+.crm-page-inbox .conversation-panel .panel-heading h3,
+.crm-page-inbox .conversation-panel .panel-heading p {
+    margin: 0;
+}
+
+.crm-page-inbox .conversation-panel .panel-heading h3 {
+    color: var(--clarity-text);
+    font-size: 1rem;
+    font-weight: 900;
+}
+
+.crm-page-inbox .conversation-panel .panel-heading p {
+    margin-top: 3px;
+    color: var(--clarity-muted);
+    font-size: 0.8rem;
+    font-weight: 650;
+}
+
+.crm-page-inbox .conversation-controls-scroll {
+    max-height: var(--inbox-control-height);
+    display: grid;
+    gap: 10px;
+    overflow-y: auto;
+    padding: 10px;
+    border-bottom: 1px solid var(--clarity-border);
+    background: #f9fbfd;
+}
+
+.crm-page-inbox .filter-stack {
+    display: grid;
+    gap: 8px;
+    padding: 0;
+    background: transparent;
+}
+
+.crm-page-inbox .filter-stack input,
+.crm-page-inbox .filter-stack select,
+.crm-page-inbox .inline-triage-grid input,
+.crm-page-inbox .inline-triage-grid select,
+.template-send-fields input,
+.template-send-fields select {
+    min-height: 38px;
+}
+
+.conversation-filter-drawer,
+.bulk-send-drawer,
+.chat-context-drawer {
+    border: 1px solid var(--clarity-soft-border);
+    background: #ffffff;
+}
+
+.conversation-filter-drawer > summary,
+.bulk-send-drawer > summary,
+.chat-context-drawer > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 42px;
+    padding: 10px 12px;
+    color: #26354a;
+}
+
+.conversation-filter-drawer > summary small,
+.bulk-send-drawer > summary small,
+.chat-context-drawer > summary small {
+    color: #6b7b8f;
+    font-weight: 700;
+}
+
+.crm-page-inbox .bulk-send-drawer .bulk-send-card {
+    padding: 10px 12px 12px;
+    border-top: 1px solid var(--clarity-soft-border);
+}
+
+.crm-page-inbox .conversation-list {
+    min-height: 0;
+    overflow-y: auto;
+    padding: 10px;
+    background: #f4f7fb;
+}
+
+.crm-page-inbox .conversation-list .conversation-row {
+    display: grid;
+    grid-template-columns: 32px minmax(0, 1fr);
+    gap: 8px;
+    margin-bottom: 8px;
+}
+
+.crm-page-inbox .conversation-select,
+.crm-page-inbox .conversation-list .conversation-row .conversation-item {
+    border-color: var(--clarity-soft-border);
+    background: #ffffff;
+}
+
+.crm-page-inbox .conversation-select {
+    width: 32px;
+    min-height: 82px;
+    display: grid;
+    place-items: center;
+}
+
+.crm-page-inbox .conversation-list .conversation-row .conversation-item {
+    min-height: 82px;
+    padding: 10px;
+    transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.crm-page-inbox .conversation-list .conversation-row .conversation-item:hover {
+    border-color: #b7c9dc;
+    background: #fbfdff;
+    box-shadow: 0 8px 18px rgba(18, 28, 45, 0.055);
+}
+
+.crm-page-inbox .conversation-list .conversation-item.active {
+    border-color: #87d6a8;
+    background: #f0fdf5;
+    box-shadow: inset 4px 0 0 var(--clarity-green), 0 8px 18px rgba(11, 122, 77, 0.08);
+}
+
+.crm-page-inbox .conversation-list .conversation-item.unread:not(.active) {
+    border-left: 4px solid var(--clarity-amber);
+}
+
+.crm-page-inbox .conversation-copy {
+    min-width: 0;
+}
+
+.crm-page-inbox .conversation-copy p {
+    display: -webkit-box;
+    overflow: hidden;
+    color: var(--clarity-muted);
+    font-size: 0.82rem;
+    line-height: 1.35;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+}
+
+.crm-page-inbox .conversation-list .chip-row {
+    gap: 5px;
+}
+
+.crm-page-inbox .chat-panel {
+    display: grid;
+    grid-template-rows: auto auto auto minmax(0, 1fr);
+    background: #ffffff;
+}
+
+.crm-page-inbox .chat-header {
+    min-height: 72px;
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--clarity-soft-border);
+    background: #ffffff;
+}
+
+.crm-page-inbox .chat-title h2,
+.crm-page-inbox .chat-title p {
+    margin: 0;
+}
+
+.crm-page-inbox .chat-title h2 {
+    color: var(--clarity-text);
+    font-size: 1.06rem;
+    font-weight: 900;
+}
+
+.crm-page-inbox .chat-title p {
+    margin-top: 3px;
+    color: var(--clarity-muted);
+    font-size: 0.82rem;
+    font-weight: 650;
+}
+
+.crm-page-inbox .chat-triage-bar {
+    display: grid;
+    gap: 10px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--clarity-soft-border);
+    background: #f9fbfd;
+}
+
+.crm-page-inbox .triage-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.crm-page-inbox .inline-triage-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 9px;
+}
+
+.crm-page-inbox .chat-context-drawer {
+    border-width: 0 0 1px;
+    border-radius: 0;
+}
+
+.crm-page-inbox .chat-context-drawer > summary {
+    padding: 12px 14px;
+    background: #ffffff;
+}
+
+.crm-page-inbox .chat-context-grid {
+    max-height: 260px;
+    display: grid;
+    grid-template-columns: minmax(330px, 1.05fr) minmax(280px, 0.95fr);
+    gap: 12px;
+    overflow-y: auto;
+    padding: 12px 14px;
+    background: #f8fafc;
+}
+
+.crm-page-inbox .detail-card,
+.crm-page-inbox .team-notes,
+.crm-page-inbox .template-send-card {
+    border-color: var(--clarity-soft-border);
+    background: #ffffff;
+}
+
+.crm-page-inbox .template-send-card {
+    display: grid;
+    gap: 10px;
+}
+
+.template-send-fields {
+    display: grid;
+    grid-template-columns: minmax(190px, 1fr) 104px minmax(180px, 0.95fr);
+    gap: 9px;
+    align-items: end;
+}
+
+.template-preview-card {
+    border-color: var(--clarity-soft-border);
+    background: #f8fafc;
+}
+
+.crm-page-inbox .chat-workbench,
+.crm-page-inbox .chat-thread {
+    min-height: 0;
+}
+
+.crm-page-inbox .chat-thread {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+}
+
+.crm-page-inbox .message-list {
+    min-height: 0;
+    padding: 18px;
+    background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.72), rgba(246, 249, 252, 0.92)),
+        repeating-linear-gradient(135deg, rgba(36, 95, 183, 0.035) 0 12px, transparent 12px 24px),
+        #eef3f8;
+}
+
+.crm-page-inbox .message-bubble {
+    max-width: min(76%, 760px);
+    border-color: #d5e0eb;
+    border-radius: 8px;
+    background: #ffffff;
+    box-shadow: 0 7px 18px rgba(15, 23, 42, 0.065);
+}
+
+.crm-page-inbox .message-bubble.outbound {
+    border-color: #9fe2b8;
+    background: #e3f8ec;
+}
+
+.crm-page-inbox .quick-replies {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding: 10px 14px;
+    border-top: 1px solid var(--clarity-soft-border);
+    background: #ffffff;
+}
+
+.crm-page-inbox .quick-replies button {
+    flex: 0 0 auto;
+    min-height: 34px;
+    border-color: #bfd6fb;
+    background: #f2f7ff;
+    color: #1f4f96;
+}
+
+.crm-page-inbox .composer {
+    grid-template-columns: minmax(0, 1fr) 128px;
+    gap: 10px;
+    padding: 12px 14px;
+    border-top: 1px solid var(--clarity-soft-border);
+    background: #ffffff;
+}
+
+.crm-page-inbox .composer-shell textarea {
+    min-height: 58px;
+    max-height: 112px;
+    border-color: var(--clarity-border);
+    background: #fbfdff;
+}
+
+.templates-grid {
+    grid-template-columns: minmax(540px, 1fr) minmax(360px, 420px);
+    gap: 18px;
+    align-items: start;
+}
+
+.template-library,
+.template-form {
+    gap: 14px;
+    padding: 18px;
+    background: #ffffff;
+}
+
+.template-library .section-toolbar,
+.template-form-header {
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--clarity-soft-border);
+}
+
+.template-form-header p {
+    margin: 4px 0 0;
+    color: var(--clarity-muted);
+    font-size: 0.82rem;
+    font-weight: 650;
+    line-height: 1.4;
+}
+
+.template-library-alert,
+.template-form-guidance {
+    min-width: 0;
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr);
+    gap: 10px;
+    align-items: center;
+    padding: 11px;
+    border: 1px solid #c5e9d2;
+    border-radius: 8px;
+    background: linear-gradient(135deg, #f0fdf4 0%, #f7fbff 100%);
+}
+
+.template-library-alert .app-icon,
+.template-form-guidance .app-icon {
+    width: 40px;
+    height: 40px;
+    padding: 10px;
+    border-radius: 8px;
+    background: #ffffff;
+    color: var(--clarity-green);
+}
+
+.template-library-alert strong,
+.template-library-alert small,
+.template-form-guidance strong,
+.template-form-guidance small {
+    display: block;
+    min-width: 0;
+}
+
+.template-library-alert strong,
+.template-form-guidance strong {
+    color: var(--clarity-text);
+    font-size: 0.92rem;
+    font-weight: 900;
+}
+
+.template-library-alert small,
+.template-form-guidance small {
+    margin-top: 3px;
+    color: var(--clarity-muted);
+    font-size: 0.78rem;
+    font-weight: 700;
+    line-height: 1.35;
+}
+
+.template-stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.template-stats article {
+    min-height: 74px;
+    display: grid;
+    align-content: center;
+    border: 1px solid var(--clarity-soft-border);
+    border-left: 4px solid #94a3b8;
+    border-radius: 8px;
+    background: #fbfdff;
+    padding: 12px;
+}
+
+.template-stats article:nth-child(2) {
+    border-left-color: var(--clarity-green);
+}
+
+.template-stats article:nth-child(3) {
+    border-left-color: var(--clarity-amber);
+}
+
+.template-stats article:nth-child(4) {
+    border-left-color: var(--clarity-blue);
+}
+
+.template-stats span {
+    color: #607189;
+    font-size: 0.72rem;
+    font-weight: 850;
+    text-transform: uppercase;
+}
+
+.template-stats strong {
+    margin-top: 5px;
+    color: var(--clarity-text);
+    font-size: 1.34rem;
+    font-weight: 900;
+    line-height: 1;
+}
+
+.template-library > input[type="search"] {
+    min-height: 44px;
+    border-color: var(--clarity-border);
+    background: #fbfdff;
+}
+
+.template-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    margin: 0;
+    padding: 14px;
+    border: 1px solid var(--clarity-soft-border);
+    border-left: 4px solid #94a3b8;
+    border-radius: 8px;
+    background: #ffffff;
+    box-shadow: 0 8px 20px rgba(18, 28, 45, 0.045);
+}
+
+.template-row:has(.chip.approved) {
+    border-left-color: var(--clarity-green);
+}
+
+.template-row-header {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: start;
+}
+
+.template-row-header h3,
+.template-row-header p {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.template-row-header h3 {
+    margin: 0;
+    color: var(--clarity-text);
+    font-size: 0.98rem;
+    font-weight: 900;
+}
+
+.template-row-header p {
+    margin: 6px 0 0;
+    color: #4f6075;
+    font-size: 0.88rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+}
+
+.template-meta,
+.template-variables,
+.template-actions {
+    grid-column: 1 / -1;
+}
+
+.template-meta {
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 6px;
+    text-align: left;
+}
+
+.template-meta span,
+.template-variables span {
+    max-width: 100%;
+    overflow: hidden;
+    border: 1px solid var(--clarity-soft-border);
+    border-radius: 8px;
+    background: #f8fafc;
+    color: #44546a;
+    padding: 5px 8px;
+    font-size: 0.75rem;
+    font-weight: 850;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.template-variables {
+    justify-content: flex-start;
+}
+
+.template-actions {
+    justify-content: flex-end;
+    border-top: 1px solid var(--clarity-soft-border);
+    padding-top: 10px;
+}
+
+.template-presets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.template-presets .text-btn {
+    min-height: 40px;
+    border: 1px solid #d7e5f6;
+    background: #f2f7ff;
+    color: #1f4f96;
+}
+
+.template-form-row {
+    gap: 10px;
+}
+
+.template-image-picker,
+.template-preview-panel {
+    border-color: var(--clarity-border);
+}
+
+.template-preview-panel {
+    background: #f8fafc;
+}
+
+.template-preview-panel > span {
+    color: #607189;
+    font-size: 0.72rem;
+    font-weight: 850;
+    text-transform: uppercase;
+}
+
+.template-preview-panel p {
+    color: var(--clarity-muted);
+    font-size: 0.8rem;
+    font-weight: 650;
+}
+
+.whatsapp-preview-bubble {
+    border-color: #a6dcb9;
+    background: #e8f8ef;
+}
+
+.template-form-actions {
+    display: grid;
+    grid-template-columns: minmax(92px, 0.65fr) minmax(150px, 1fr) minmax(150px, 1fr);
+    gap: 9px;
+}
+
+.contact-overview-grid,
+.analytics-command-center,
+.analytics-insight-grid,
+.limit-health-strip,
+.limits-panel .limit-overview-grid {
+    gap: 12px;
+}
+
+.contact-studio,
+.contact-filters,
+.campaign-workflow-section,
+.campaign-source-panel,
+.campaign-contact-picker,
+.campaign-preview-panel,
+.campaign-media-panel,
+.campaign-review-panel,
+.usage-panel {
+    background: #ffffff;
+}
+
+.contact-filters {
+    display: grid;
+    grid-template-columns: minmax(220px, 1fr) minmax(150px, 0.38fr) minmax(160px, 0.42fr) minmax(120px, auto);
+    gap: 10px;
+}
+
+.table-wrap {
+    border-radius: 8px;
+    overflow: auto;
+}
+
+thead th {
+    background: #f3f7fb;
+    color: #506176;
+    letter-spacing: 0;
+}
+
+tbody tr {
+    background: #ffffff;
+}
+
+tbody tr:hover {
+    background: #f8fbff;
+}
+
+.campaign-control-panel,
+.campaign-queue-panel {
+    border-color: var(--clarity-border);
+    background: #ffffff;
+}
+
+.campaign-hero {
+    border-color: #cbddeb;
+    background:
+        linear-gradient(135deg, #ffffff 0%, #f7fbff 52%, #eefbf4 100%);
+}
+
+.campaign-insights article,
+.campaign-queue-overview article,
+.campaign-review-summary article,
+.analytics-command-center .analytics-card,
+.contact-overview-card,
+.limit-health-card,
+.limit-card {
+    border-radius: 8px;
+}
+
+.analytics-command-center .analytics-card,
+.contact-overview-card {
+    border-left: 4px solid #94a3b8;
+    background: #ffffff;
+}
+
+.analytics-command-center .analytics-card.success,
+.contact-overview-card.success {
+    border-left-color: var(--clarity-green);
+}
+
+.analytics-command-center .analytics-card.warning,
+.contact-overview-card.warning {
+    border-left-color: var(--clarity-amber);
+}
+
+.analytics-command-center .analytics-card.danger,
+.contact-overview-card.danger {
+    border-left-color: var(--clarity-red);
+}
+
+.analytics-command-center .analytics-card.blue,
+.contact-overview-card.blue {
+    border-left-color: var(--clarity-blue);
+}
+
+.analytics-insight-card,
+.limit-health-card,
+.limit-card {
+    background: #ffffff;
+}
+
+.usage-columns {
+    gap: 14px;
+}
+
+.empty-state {
+    border-style: dashed;
+}
+
+@media (max-width: 1280px) {
+    .crm-page-inbox {
+        --inbox-list-width: clamp(330px, 34vw, 400px);
+    }
+
+    .crm-page-inbox .inbox-metric-row,
+    .template-stats {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .templates-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .contact-filters {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 1080px) {
+    .crm-page-inbox .inbox-command-bar {
+        grid-template-columns: 1fr;
+    }
+
+    .crm-page-inbox .inbox-command-bar .toolbar-actions {
+        justify-content: flex-start;
+    }
+
+    .crm-page-inbox .inbox-workspace {
+        grid-template-columns: 1fr;
+    }
+
+    .crm-page-inbox .conversation-panel {
+        height: 420px;
+        min-height: 420px;
+        max-height: 420px;
+        border-right: 0;
+        border-bottom: 1px solid var(--clarity-border);
+    }
+
+    .crm-page-inbox .chat-panel {
+        height: var(--inbox-pane-height);
+        min-height: var(--inbox-pane-height);
+    }
+
+    .crm-page-inbox .quick-chat-fields,
+    .crm-page-inbox .quick-chat-template,
+    .crm-page-inbox .inline-triage-grid,
+    .crm-page-inbox .chat-context-grid,
+    .template-send-fields {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .crm-page-inbox .quick-chat-template-copy,
+    .template-inline-status,
+    .template-preview-card,
+    .template-send-actions {
+        grid-column: 1 / -1;
+    }
+}
+
+@media (max-width: 760px) {
+    .crm-page {
+        width: min(100vw - 20px, 100%);
+        padding: 14px 10px 28px;
+    }
+
+    .crm-page-inbox {
+        --inbox-pane-height: 620px;
+        --inbox-control-height: 190px;
+    }
+
+    .crm-header,
+    .crm-page-inbox .inbox-command-bar,
+    .inbox-state-strip,
+    .crm-page-inbox .quick-chat-fields,
+    .crm-page-inbox .quick-chat-template,
+    .crm-page-inbox .inline-triage-grid,
+    .crm-page-inbox .chat-context-grid,
+    .template-send-fields,
+    .template-form-row,
+    .template-form-actions,
+    .contact-filters {
+        grid-template-columns: 1fr;
+    }
+
+    .crm-page-inbox .inbox-metric-row,
+    .template-stats {
+        grid-template-columns: 1fr;
+    }
+
+    .crm-page-inbox .conversation-panel {
+        height: 380px;
+        min-height: 380px;
+        max-height: 380px;
+    }
+
+    .crm-page-inbox .composer {
+        grid-template-columns: 1fr;
+    }
+
+    .crm-page-inbox .message-bubble {
+        max-width: 94%;
+    }
+
+    .template-row-header {
+        grid-template-columns: 1fr;
+    }
+
+    .template-actions,
+    .crm-page-inbox .quick-chat-actions,
+    .crm-page-inbox .inbox-command-bar .toolbar-actions {
+        justify-content: stretch;
+    }
+
+    .template-actions > *,
+    .crm-page-inbox .quick-chat-actions > *,
+    .crm-page-inbox .inbox-command-bar .toolbar-actions > * {
+        flex: 1 1 auto;
+    }
+}
+
+/* Inbox fit pass: compact, readable, and overflow-safe on desktop CRM screens. */
+.crm-page-inbox,
+.crm-page-inbox * {
+    box-sizing: border-box;
+}
+
+.crm-page-inbox {
+    --inbox-pane-height: clamp(640px, calc(100vh - 250px), 800px);
+    --inbox-list-width: clamp(318px, 24vw, 392px);
+    --inbox-control-height: clamp(132px, 17vh, 184px);
+}
+
+.crm-page-inbox .crm-header {
+    padding: 16px 18px;
+}
+
+.crm-page-inbox .crm-header h1 {
+    font-size: 1.55rem;
+}
+
+.crm-page-inbox .crm-header .subtitle {
+    max-width: 760px;
+}
+
+.crm-page-inbox .inbox-layout {
+    gap: 10px;
+}
+
+.crm-page-inbox .inbox-command-bar {
+    gap: 12px;
+    padding: 12px 14px;
+}
+
+.crm-page-inbox .inbox-command-bar .toolbar-actions {
+    align-items: center;
+}
+
+.crm-page-inbox .inbox-metric-row {
+    grid-template-columns: repeat(4, minmax(104px, 1fr));
+}
+
+.crm-page-inbox .inbox-metric-pill {
+    min-height: 38px;
+    padding: 7px 9px;
+}
+
+.crm-page-inbox .inbox-state-strip {
+    gap: 8px;
+}
+
+.crm-page-inbox .inbox-state-strip > span {
+    min-height: 50px;
+    padding: 8px 10px;
+}
+
+.crm-page-inbox .inbox-workspace-scroll {
+    overflow: hidden;
+}
+
+.crm-page-inbox .inbox-workspace {
+    grid-template-columns: minmax(312px, var(--inbox-list-width)) minmax(0, 1fr);
+    min-width: 0;
+}
+
+.crm-page-inbox .conversation-panel,
+.crm-page-inbox .chat-panel {
+    min-width: 0;
+}
+
+.crm-page-inbox .conversation-panel .panel-heading {
+    min-height: 58px;
+    padding: 11px 12px;
+}
+
+.crm-page-inbox .conversation-controls-scroll {
+    max-height: var(--inbox-control-height);
+    gap: 8px;
+    padding: 9px;
+}
+
+.crm-page-inbox .conversation-filter-drawer > summary,
+.crm-page-inbox .bulk-send-drawer > summary {
+    min-height: 38px;
+    padding: 8px 10px;
+}
+
+.crm-page-inbox .conversation-list {
+    padding: 8px;
+}
+
+.crm-page-inbox .conversation-list .conversation-row {
+    grid-template-columns: 28px minmax(0, 1fr);
+    gap: 7px;
+    margin-bottom: 7px;
+}
+
+.crm-page-inbox .conversation-select {
+    width: 28px;
+    min-height: 76px;
+}
+
+.crm-page-inbox .conversation-select input {
+    width: 14px;
+    height: 14px;
+    min-height: 14px;
+}
+
+.crm-page-inbox .conversation-list .conversation-row .conversation-item {
+    min-height: 76px;
+    grid-template-columns: 38px minmax(0, 1fr);
+    gap: 9px;
+    padding: 9px;
+}
+
+.crm-page-inbox .conversation-list .avatar {
+    width: 38px;
+    height: 38px;
+}
+
+.crm-page-inbox .conversation-top {
+    align-items: flex-start;
+}
+
+.crm-page-inbox .conversation-title-stack strong,
+.crm-page-inbox .conversation-top strong {
+    font-size: 0.88rem;
+    line-height: 1.22;
+}
+
+.crm-page-inbox .conversation-title-stack small,
+.crm-page-inbox .conversation-time-stack span {
+    font-size: 0.7rem;
+}
+
+.crm-page-inbox .conversation-copy p {
+    margin-top: 4px;
+    -webkit-line-clamp: 1;
+}
+
+.crm-page-inbox .conversation-list .chip-row {
+    margin-top: 6px;
+}
+
+.crm-page-inbox .conversation-list .chip {
+    max-width: 100px;
+    min-height: 20px;
+    padding: 2px 7px;
+}
+
+.crm-page-inbox .chat-header {
+    min-height: 64px;
+    padding: 10px 14px;
+}
+
+.crm-page-inbox .chat-title .avatar.large {
+    width: 42px;
+    height: 42px;
+    flex-basis: 42px;
+}
+
+.crm-page-inbox .header-actions {
+    flex-wrap: nowrap;
+}
+
+.crm-page-inbox .chat-triage-bar {
+    gap: 8px;
+    padding: 9px 12px;
+}
+
+.crm-page-inbox .triage-summary {
+    gap: 5px;
+}
+
+.crm-page-inbox .triage-summary .chip {
+    min-height: 22px;
+    padding: 3px 8px;
+    font-size: 0.72rem;
+}
+
+.crm-page-inbox .inline-triage-grid {
+    grid-template-columns: minmax(112px, 0.7fr) minmax(140px, 0.85fr) minmax(142px, 0.75fr) minmax(170px, 1fr);
+    gap: 8px;
+}
+
+.crm-page-inbox .inline-triage-grid label > span {
+    margin-bottom: 3px;
+    font-size: 0.68rem;
+}
+
+.crm-page-inbox .inline-triage-grid input,
+.crm-page-inbox .inline-triage-grid select {
+    min-height: 34px;
+    padding: 6px 9px;
+    font-size: 0.82rem;
+}
+
+.crm-page-inbox .chat-context-drawer {
+    min-width: 0;
+}
+
+.crm-page-inbox .chat-context-drawer > summary {
+    min-height: 38px;
+    padding: 9px 12px;
+}
+
+.crm-page-inbox .chat-context-grid {
+    max-height: 218px;
+    grid-template-columns: minmax(340px, 1.08fr) minmax(260px, 0.92fr);
+    gap: 10px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding: 10px 12px;
+}
+
+.crm-page-inbox .chat-context-grid .detail-card,
+.crm-page-inbox .chat-context-grid .template-send-card,
+.crm-page-inbox .chat-context-grid .team-notes {
+    min-width: 0;
+    margin: 0;
+}
+
+.crm-page-inbox .chat-context-grid .template-send-card {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: 8px;
+    padding: 10px;
+}
+
+.crm-page-inbox .detail-card-title h3,
+.crm-page-inbox .notes-composer h3 {
+    font-size: 0.88rem;
+}
+
+.crm-page-inbox .detail-card-title p,
+.crm-page-inbox .notes-composer p {
+    font-size: 0.74rem;
+}
+
+.crm-page-inbox .template-send-fields {
+    grid-template-columns: minmax(0, 1.15fr) minmax(82px, 0.4fr) minmax(0, 1fr);
+    gap: 7px;
+}
+
+.crm-page-inbox .template-send-fields .template-select-field,
+.crm-page-inbox .template-send-fields .template-variable-field {
+    grid-column: auto;
+}
+
+.crm-page-inbox .template-send-fields label span {
+    font-size: 0.68rem;
+}
+
+.crm-page-inbox .template-send-fields input,
+.crm-page-inbox .template-send-fields select {
+    min-height: 34px;
+    padding: 6px 9px;
+    font-size: 0.82rem;
+}
+
+.crm-page-inbox .template-preview-card {
+    gap: 5px;
+    padding: 8px;
+}
+
+.crm-page-inbox .template-preview-card p {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 0.78rem;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+}
+
+.crm-page-inbox .template-send-actions {
+    gap: 7px;
+}
+
+.crm-page-inbox .template-send-actions .action-btn,
+.crm-page-inbox .template-send-actions .secondary-btn {
+    min-height: 34px;
+    padding: 7px 10px;
+}
+
+.crm-page-inbox .chat-context-grid .team-notes {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    align-content: start;
+    padding: 10px;
+}
+
+.crm-page-inbox .notes-composer {
+    gap: 7px;
+}
+
+.crm-page-inbox .notes-composer textarea {
+    min-height: 58px;
+    max-height: 92px;
+}
+
+.crm-page-inbox .notes-composer .secondary-btn {
+    min-height: 34px;
+}
+
+.crm-page-inbox .notes-list {
+    max-height: 92px;
+    margin-top: 0;
+}
+
+.crm-page-inbox .notes-list .empty-state {
+    min-height: 58px;
+    margin: 0;
+}
+
+.crm-page-inbox .chat-workbench,
+.crm-page-inbox .chat-thread {
+    min-width: 0;
+    min-height: 0;
+}
+
+.crm-page-inbox .composer-warning {
+    margin: 10px 14px 0;
+    padding: 9px 11px;
+    font-size: 0.8rem;
+}
+
+.crm-page-inbox .message-list {
+    padding: 14px 16px;
+}
+
+.crm-page-inbox .quick-replies {
+    padding: 8px 12px;
+}
+
+.crm-page-inbox .quick-replies button {
+    min-height: 30px;
+    padding: 6px 10px;
+    font-size: 0.76rem;
+}
+
+.crm-page-inbox .composer {
+    grid-template-columns: minmax(0, 1fr) 124px;
+    gap: 9px;
+    padding: 10px 12px;
+}
+
+.crm-page-inbox .composer-shell textarea {
+    min-height: 52px;
+    max-height: 92px;
+}
+
+.crm-page-inbox .composer > .primary-btn {
+    min-height: 52px;
+    padding-inline: 12px;
+}
+
+@media (min-width: 1500px) {
+    .crm-page-inbox {
+        --inbox-list-width: clamp(330px, 22vw, 405px);
+        --inbox-pane-height: clamp(660px, calc(100vh - 232px), 840px);
+    }
+}
+
+@media (max-width: 1280px) {
+    .crm-page-inbox {
+        --inbox-list-width: clamp(310px, 31vw, 370px);
+    }
+
+    .crm-page-inbox .inbox-metric-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .crm-page-inbox .chat-context-grid {
+        grid-template-columns: 1fr;
+        max-height: 300px;
+    }
+}
+
+@media (max-width: 1080px) {
+    .crm-page-inbox {
+        --inbox-pane-height: 650px;
+    }
+
+    .crm-page-inbox .inline-triage-grid,
+    .crm-page-inbox .template-send-fields {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .crm-page-inbox .template-send-fields .template-select-field,
+    .crm-page-inbox .template-send-fields .template-variable-field {
+        grid-column: 1 / -1;
+    }
+}
+
+@media (max-width: 760px) {
+    .crm-page-inbox {
+        --inbox-pane-height: 620px;
+        --inbox-control-height: 180px;
+    }
+
+    .crm-page-inbox .inbox-state-strip,
+    .crm-page-inbox .inline-triage-grid,
+    .crm-page-inbox .template-send-fields {
+        grid-template-columns: 1fr;
+    }
+
+    .crm-page-inbox .header-actions {
+        flex-wrap: wrap;
+    }
+
+    .crm-page-inbox .chat-context-grid {
+        max-height: 360px;
+    }
+
+    .crm-page-inbox .composer {
+        grid-template-columns: 1fr;
     }
 }
 </style>

@@ -22,6 +22,7 @@ test("normalizers decode Facebook redirects and block internal routes", () => {
   );
   assert.equal(normalizeFacebookPageUrl("https://www.facebook.com/api/graphql"), "");
   assert.equal(normalizeFacebookPageUrl("https://www.facebook.com/groups/example"), "");
+  assert.equal(normalizeFacebookPageUrl("https://www.facebook.com/people/Jane-Doe/1000123456789"), "");
   assert.equal(normalizeFacebookPageUrl("https://www.facebook.com/AcmeDentalCairo/about"), "https://www.facebook.com/AcmeDentalCairo");
 });
 
@@ -144,6 +145,67 @@ test("visible page snapshot extracts requested public business fields", () => {
   assert.equal(page.followersCount, "4,500 followers");
   assert.equal(page.likesCount, "3,000 likes");
   assert.equal(page.profileImageUrl, "https://scontent.fcai1-1.fna.fbcdn.net/profile.jpg");
+});
+
+test("detail parser handles label-value rows and localized public contact fields", () => {
+  const rows = __private.detailRowsFromLines([
+    "Website: www.acme.example",
+    "\u0627\u0644\u0639\u0646\u0648\u0627\u0646: \u0661\u0662 \u0634\u0627\u0631\u0639 \u0627\u0644\u0646\u064a\u0644\u060c \u0627\u0644\u0642\u0627\u0647\u0631\u0629\u060c \u0645\u0635\u0631",
+    "WhatsApp - https://wa.me/201001234567",
+  ]);
+
+  assert.equal(rows.find((row) => row.key === "website")?.value, "www.acme.example");
+  assert.equal(
+    rows.find((row) => row.key === "address")?.value,
+    "\u0661\u0662 \u0634\u0627\u0631\u0639 \u0627\u0644\u0646\u064a\u0644\u060c \u0627\u0644\u0642\u0627\u0647\u0631\u0629\u060c \u0645\u0635\u0631"
+  );
+  assert.equal(rows.find((row) => row.key === "whatsapp")?.value, "https://wa.me/201001234567");
+});
+
+test("visible text links are captured while Facebook internal links stay out of contacts", () => {
+  const snapshot = {
+    url: "https://www.facebook.com/AcmeDentalCairo/about",
+    title: "Acme Dental Clinic | Facebook",
+    h1: "Acme Dental Clinic",
+    metaTitle: "Acme Dental Clinic | Facebook",
+    metaDescription: "",
+    metaImage: "https://scontent.fcai1-1.fna.fbcdn.net/og-profile.jpg",
+    visibleText: [
+      "Acme Dental Clinic",
+      "Dental clinic",
+      "Website: www.acme.example",
+      "WhatsApp - https://wa.me/201001234567",
+      "Rated 4.8 out of 5",
+      "25 reviews",
+    ].join("\n"),
+    lines: [
+      "Acme Dental Clinic",
+      "Dental clinic",
+      "Website: www.acme.example",
+      "WhatsApp - https://wa.me/201001234567",
+      "Rated 4.8 out of 5",
+      "25 reviews",
+    ],
+    anchors: [
+      { href: "https://www.facebook.com/AcmeDentalCairo/about", text: "About", label: "" },
+      { href: "https://l.facebook.com/l.php?u=https%3A%2F%2Fbooking.acme.example%2F", text: "Book", label: "" },
+    ],
+    images: [],
+  };
+
+  const page = __private.parseSnapshots(
+    [snapshot],
+    { pageUrl: "https://www.facebook.com/AcmeDentalCairo", pageName: "Acme Dental Clinic" },
+    { keyword: "dentist", country: "Egypt", city: "Cairo" }
+  );
+
+  assert.equal(page.website, "https://www.acme.example");
+  assert.equal(page.phoneNumber, "201001234567");
+  assert.equal(page.whatsapp, "https://wa.me/201001234567");
+  assert.equal(page.rating, "4.8");
+  assert.equal(page.profileImageUrl, "https://scontent.fcai1-1.fna.fbcdn.net/og-profile.jpg");
+  assert.ok(page.contactLinks.includes("https://booking.acme.example"));
+  assert.ok(!page.contactLinks.some((link) => /facebook\.com\/AcmeDentalCairo/i.test(link)));
 });
 
 test("localized page metrics are normalized to readable and numeric counts", () => {

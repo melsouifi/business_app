@@ -1,8 +1,15 @@
 const fs = require("fs");
 const path = require("path");
+const { spawn } = require("child_process");
 const puppeteer = require("puppeteer-core");
 const { withQuietChromiumArgs } = require("../../helpers/chromiumFlags");
 const { isLikelySessionExpiredText, sleep } = require("./facebookUtils");
+
+const FACEBOOK_HOME_URL = "https://www.facebook.com/";
+const MANUAL_LOGIN_MESSAGE =
+  "A secure Chrome login window was opened. Complete Facebook/Google verification there, close that Chrome window, then click Login to Facebook again.";
+const MANUAL_LOGIN_CLOSE_MESSAGE =
+  "Secure Chrome login is still open. Finish Facebook/Google verification there, close that Chrome window, then click Login to Facebook again.";
 
 function createFacebookSession({ userDataPath, chromePath, log }) {
   const sessionDir = path.join(userDataPath, "facebook", "session");
@@ -42,6 +49,83 @@ function createFacebookSession({ userDataPath, chromePath, log }) {
       const marker = markerPath();
       if (fs.existsSync(marker)) fs.unlinkSync(marker);
     } catch (_) {}
+  }
+
+  function isGoogleSecurityBlock(state = {}) {
+    const href = String(state.href || "");
+    const text = String(state.text || "");
+    return (
+      /accounts\.google\.[^/]+\/.*\/signin\/rejected/i.test(href) ||
+      /This browser or app may not be secure|Couldn't sign you in/i.test(text)
+    );
+  }
+
+  function isFacebookGoogleVerification(state = {}) {
+    const href = String(state.href || "");
+    const text = String(state.text || "");
+    return (
+      /facebook\.com\/auth_platform\/login_with_third_party/i.test(href) ||
+      (/Log into your Google Account/i.test(text) && /Verify with Google/i.test(text))
+    );
+  }
+
+  function isProfileInUseError(err) {
+    const raw = String(err?.message || err || "");
+    return /ProcessSingleton|profile.*in use|user data directory is already in use|browser is already running/i.test(raw);
+  }
+
+  function normalizeManualLoginUrl(url) {
+    const value = String(url || "").trim();
+    if (!value) return FACEBOOK_HOME_URL;
+    if (/^https:\/\/([^/]+\.)?(facebook|google)\.[^/]+/i.test(value)) return value;
+    return FACEBOOK_HOME_URL;
+  }
+
+  async function openManualLoginWindow({ url = FACEBOOK_HOME_URL, onStatus } = {}) {
+    if (!chromePath) {
+      return {
+        success: false,
+        status: "login_error",
+        loggedIn: false,
+        error: "Google Chrome was not found. Install Chrome, then try secure Facebook login again.",
+      };
+    }
+
+    ensureSessionDir();
+    clearLoggedOutMarker();
+    await close();
+
+    const loginUrl = normalizeManualLoginUrl(url);
+    const child = spawn(
+      chromePath,
+      [
+        `--user-data-dir=${sessionDir}`,
+        "--profile-directory=Default",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--new-window",
+        loginUrl,
+      ],
+      {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: false,
+      }
+    );
+    child.on("error", (err) => {
+      log.error("Facebook secure manual login window launch failed:", err.message);
+    });
+    child.unref();
+
+    log.info("Facebook secure manual login window opened");
+    onStatus?.({ status: "manual_browser_login", message: MANUAL_LOGIN_MESSAGE });
+    return {
+      success: false,
+      status: "manual_browser_login",
+      loggedIn: false,
+      manualLoginOpened: true,
+      message: MANUAL_LOGIN_MESSAGE,
+    };
   }
 
   async function launch() {
@@ -210,7 +294,7 @@ function createFacebookSession({ userDataPath, chromePath, log }) {
   async function openFacebook() {
     const page = await getMainPage();
     await page.bringToFront().catch(() => {});
-    await page.goto("https://www.facebook.com/", {
+    await page.goto(FACEBOOK_HOME_URL, {
       waitUntil: "domcontentloaded",
       timeout: 45000,
     });
@@ -237,6 +321,14 @@ function createFacebookSession({ userDataPath, chromePath, log }) {
       return { ...result, hasSavedSession };
     } catch (err) {
       log.error("Facebook session check failed:", err.message);
+      if (isProfileInUseError(err)) {
+        return {
+          status: "manual_browser_login",
+          loggedIn: false,
+          hasSavedSession,
+          error: "Close the secure Chrome login window after finishing verification, then click Login to Facebook again.",
+        };
+      }
       return {
         status: "login_error",
         loggedIn: false,
@@ -251,19 +343,40 @@ function createFacebookSession({ userDataPath, chromePath, log }) {
 
     try {
       clearLoggedOutMarker();
+      const hasCredentials = Boolean(String(email || "").trim() || String(password || ""));
+
+      if (!hasCredentials && !hasSessionFiles()) {
+        return await openManualLoginWindow({ url: FACEBOOK_HOME_URL, onStatus });
+      }
+
       const page = await getMainPage();
       await page.bringToFront().catch(() => {});
-      await page.goto("https://www.facebook.com/", {
+      await page.goto(FACEBOOK_HOME_URL, {
         waitUntil: "domcontentloaded",
         timeout: 45000,
       });
       await sleep(1500);
+
+      let initialState = await inspectLoginState(page);
+      if (initialState.loggedIn) {
+        clearLoggedOutMarker();
+        log.info("Facebook login successful");
+        onStatus?.({ status: "logged_in", message: "Logged in" });
+        return { success: true, status: "logged_in", loggedIn: true };
+      }
+
+      if (!hasCredentials) {
+        return await openManualLoginWindow({ url: initialState.state?.href || FACEBOOK_HOME_URL, onStatus });
+      }
 
       await typeLoginCredentials(page, { email, password }, onStatus);
 
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
         const state = await inspectLoginState(page);
+        if (isGoogleSecurityBlock(state.state) || isFacebookGoogleVerification(state.state)) {
+          return await openManualLoginWindow({ url: state.state?.href, onStatus });
+        }
 
         if (state.loggedIn) {
           clearLoggedOutMarker();
@@ -291,10 +404,20 @@ function createFacebookSession({ userDataPath, chromePath, log }) {
         success: false,
         status: "login_error",
         loggedIn: false,
-        error: "Facebook login timed out. Complete verification in the browser, then try Check Session.",
+        error: "Facebook login timed out. Complete verification in the browser, then click Login to Facebook again.",
       };
     } catch (err) {
       log.error("Facebook login failed:", err.message);
+      if (isProfileInUseError(err)) {
+        onStatus?.({ status: "manual_browser_login", message: MANUAL_LOGIN_CLOSE_MESSAGE });
+        return {
+          success: false,
+          status: "manual_browser_login",
+          loggedIn: false,
+          manualLoginOpened: true,
+          message: MANUAL_LOGIN_CLOSE_MESSAGE,
+        };
+      }
       onStatus?.({ status: "login_error", message: err.message });
       return { success: false, status: "login_error", loggedIn: false, error: err.message };
     }
@@ -356,6 +479,7 @@ function createFacebookSession({ userDataPath, chromePath, log }) {
     },
     login,
     logout,
+    openManualLoginWindow,
     newPage,
     openFacebook,
     openUrl,

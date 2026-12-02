@@ -26,6 +26,7 @@ const PAGE_NAV_TIMEOUT_MS = 25000;
 const MAX_RETRIES = 2;
 const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
 const PHONE_RE = /(?:\+?\d[\d\s().-]{6,}\d)/g;
+const TEXT_URL_RE = /(?:https?:\/\/|www\.)[^\s<>"')\]]+/gi;
 const METRIC_VALUE_RE =
   /[\d\u0660-\u0669\u06f0-\u06f9][\d\u0660-\u0669\u06f0-\u06f9\s,.'`\u066b\u066c\u060c]*(?:\s*(?:[KMBkmb]|thousand|million|billion|\u0623\u0644\u0641|\u0627\u0644\u0641|\u0622\u0644\u0627\u0641|\u0627\u0644\u0627\u0641|\u0645\u0644\u064a\u0648\u0646|\u0645\u0644\u0627\u064a\u064a\u0646|\u0645\u0644\u064a\u0627\u0631|\u0645\u0644\u064a\u0627\u0631\u0627\u062a))?/gi;
 const RESOURCE_HOST_RE = /(^|\.)(fbcdn\.net|facebook\.net|fbsbx\.com|cdninstagram\.com)$/i;
@@ -111,7 +112,7 @@ function isProtectedFacebookText(text, currentUrl = "") {
 }
 
 function isUnavailableText(text) {
-  return /this content isn't available|this content is not available|this page isn't available|this page is not available|page may have been removed/i.test(
+  return /this content isn't available|this content is not available|this page isn't available|this page is not available|page may have been removed|\u0647\u0630\u0627 \u0627\u0644\u0645\u062d\u062a\u0648\u0649 \u063a\u064a\u0631 \u0645\u062a\u0627\u062d|\u0647\u0630\u0647 \u0627\u0644\u0635\u0641\u062d\u0629 \u063a\u064a\u0631 \u0645\u062a\u0627\u062d\u0629/i.test(
     String(text || "")
   );
 }
@@ -154,6 +155,15 @@ async function waitIfPaused(isPaused, shouldStop) {
   return !(typeof shouldStop === "function" && shouldStop());
 }
 
+async function interruptibleDelay(ms, isPaused, shouldStop) {
+  const deadline = Date.now() + Math.max(0, Number(ms) || 0);
+  while (Date.now() < deadline) {
+    if (!(await waitIfPaused(isPaused, shouldStop))) return false;
+    await sleep(Math.min(250, Math.max(0, deadline - Date.now())));
+  }
+  return !(typeof shouldStop === "function" && shouldStop());
+}
+
 async function extractSearchAnchors(page) {
   return page
     .evaluate(() => {
@@ -162,16 +172,38 @@ async function extractSearchAnchors(page) {
         const style = window.getComputedStyle(element);
         return rect.width > 4 && rect.height > 4 && style.display !== "none" && style.visibility !== "hidden";
       };
+      const clean = (value) => String(value || "").replace(/\s+/g, " ").trim();
+      const usefulContainerText = (anchor) => {
+        const anchorText = clean(anchor.innerText || anchor.textContent || anchor.getAttribute("aria-label") || "");
+        const candidates = [];
+        let current = anchor;
+
+        for (let depth = 0; current && depth < 7; depth += 1, current = current.parentElement) {
+          const text = clean(current.innerText || current.textContent || "");
+          if (!text || text === anchorText) continue;
+          const role = current.getAttribute?.("role") || "";
+          const pagelet = current.getAttribute?.("data-pagelet") || "";
+          const preferredRole = /^(article|listitem|row|gridcell)$/i.test(role);
+          const bounded = text.length >= 2 && text.length <= 900;
+          if (!bounded && !preferredRole && !pagelet) continue;
+          candidates.push({
+            text,
+            score: (preferredRole ? 1000 : 0) + (pagelet ? 500 : 0) + Math.min(text.length, 300) - depth * 35,
+          });
+        }
+
+        candidates.sort((left, right) => right.score - left.score);
+        return candidates[0]?.text || anchorText;
+      };
 
       return Array.from(document.querySelectorAll("a[href]"))
         .filter(visible)
         .map((anchor) => {
-          const container = anchor.closest('[role="article"], [role="listitem"], div');
           return {
             href: anchor.href || anchor.getAttribute("href") || "",
-            text: (anchor.innerText || anchor.textContent || "").trim(),
+            text: clean(anchor.innerText || anchor.textContent || ""),
             label: anchor.getAttribute("aria-label") || anchor.getAttribute("title") || "",
-            containerText: (container?.innerText || "").trim().slice(0, 500),
+            containerText: usefulContainerText(anchor).slice(0, 900),
           };
         });
     })
@@ -233,7 +265,7 @@ async function clickVisibleMoreButton(page) {
       const buttons = Array.from(document.querySelectorAll('div[role="button"], span[role="button"], button'));
       const match = buttons.find((button) => {
         const text = (button.innerText || button.textContent || button.getAttribute("aria-label") || "").trim();
-        if (!/^(see more|show more|more results)$/i.test(text)) return false;
+        if (!/^(see more|show more|more results|see more results|show more results|\u0639\u0631\u0636 \u0627\u0644\u0645\u0632\u064a\u062f|\u0631\u0624\u064a\u0629 \u0627\u0644\u0645\u0632\u064a\u062f|\u0645\u0634\u0627\u0647\u062f\u0629 \u0627\u0644\u0645\u0632\u064a\u062f)$/i.test(text)) return false;
         const rect = button.getBoundingClientRect();
         const style = window.getComputedStyle(button);
         return rect.width > 5 && rect.height > 5 && style.display !== "none" && style.visibility !== "hidden";
@@ -358,7 +390,7 @@ async function collectSearchPageUrls(page, context, { maxResults, maxScrolls, de
     if (byUrl.size >= maxResults) break;
     if (stalePasses >= staleLimit) break;
 
-    await sleep(delayMs);
+    if (!(await interruptibleDelay(delayMs, isPaused, shouldStop))) break;
   }
 
   if (byUrl.size < maxResults) {
@@ -407,6 +439,7 @@ async function snapshotPage(page) {
         h1: Array.from(document.querySelectorAll("h1")).map((item) => item.innerText || item.textContent || "").find(Boolean) || "",
         metaTitle: meta('meta[property="og:title"], meta[name="twitter:title"]'),
         metaDescription: meta('meta[property="og:description"], meta[name="description"]'),
+        metaImage: meta('meta[property="og:image"], meta[name="twitter:image"]'),
         visibleText: text.slice(0, 50000),
         lines: text
           .split(/\r?\n/)
@@ -419,6 +452,7 @@ async function snapshotPage(page) {
             href: anchor.href || anchor.getAttribute("href") || "",
             text: (anchor.innerText || anchor.textContent || "").trim(),
             label: anchor.getAttribute("aria-label") || anchor.getAttribute("title") || "",
+            role: anchor.getAttribute("role") || "",
           }))
           .slice(0, 500),
         images: Array.from(document.querySelectorAll("img[src]"))
@@ -441,11 +475,38 @@ async function snapshotPage(page) {
       h1: "",
       metaTitle: "",
       metaDescription: "",
+      metaImage: "",
       visibleText: "",
       lines: [],
       anchors: [],
       images: [],
     }));
+}
+
+async function prepareDetailPageForSnapshot(page, shouldStop, isPaused) {
+  for (let pass = 0; pass < 3; pass += 1) {
+    if (!(await waitIfPaused(isPaused, shouldStop))) return false;
+
+    await page
+      .evaluate(() => {
+        const shouldClick = (text) =>
+          /^(see more|show more|view more|\u0639\u0631\u0636 \u0627\u0644\u0645\u0632\u064a\u062f|\u0631\u0624\u064a\u0629 \u0627\u0644\u0645\u0632\u064a\u062f|\u0645\u0634\u0627\u0647\u062f\u0629 \u0627\u0644\u0645\u0632\u064a\u062f)$/i.test(
+            String(text || "").trim()
+          );
+        const buttons = Array.from(document.querySelectorAll('div[role="button"], span[role="button"], button'));
+        buttons
+          .filter((button) => shouldClick(button.innerText || button.textContent || button.getAttribute("aria-label") || ""))
+          .slice(0, 5)
+          .forEach((button) => button.click());
+        window.scrollBy(0, Math.max(650, Math.round((window.innerHeight || 700) * 0.85)));
+      })
+      .catch(() => {});
+
+    if (!(await interruptibleDelay(450, isPaused, shouldStop))) return false;
+  }
+
+  await page.evaluate(() => window.scrollTo(0, 0)).catch(() => {});
+  return true;
 }
 
 function normalizeLines(linesOrText) {
@@ -507,19 +568,19 @@ function detailRowsFromLines(lines) {
 
   for (let index = 0; index < normalized.length; index += 1) {
     const line = normalized[index];
-    const colonMatch = line.match(/^([A-Za-z][A-Za-z0-9 /&().-]{1,48})\s*[:|-]\s*(.+)$/);
-    if (colonMatch) {
-      const labelInfo = labelKeyFor(colonMatch[1]);
-      if (labelInfo) pushDetail(rows, seen, labelInfo.key, labelInfo.label, colonMatch[2]);
+    const labelValueMatch = line.match(/^([^:：|]{2,64}?)(?:\s*[:：]\s*|\s+[-\u2013\u2014]\s+)(.+)$/);
+    if (labelValueMatch) {
+      const labelInfo = labelKeyFor(labelValueMatch[1]);
+      if (labelInfo) pushDetail(rows, seen, labelInfo.key, labelInfo.label, labelValueMatch[2]);
     }
 
     const labelInfo = labelKeyFor(line);
     if (!labelInfo) continue;
 
-    for (let offset = 1; offset <= 3; offset += 1) {
+    for (let offset = 1; offset <= 5; offset += 1) {
       const candidate = normalized[index + offset];
       if (!candidate || labelKeyFor(candidate)) continue;
-      if (/^(see all|edit|public|page transparency|create new account|log in)$/i.test(candidate)) continue;
+      if (/^(see all|see less|edit|public|page transparency|create new account|log in|sign up|not now|\u0639\u0631\u0636 \u0627\u0644\u0643\u0644|\u062a\u0639\u062f\u064a\u0644)$/i.test(candidate)) continue;
       pushDetail(rows, seen, labelInfo.key, labelInfo.label, candidate);
       break;
     }
@@ -554,6 +615,32 @@ function detailRowsFromAnchors(anchors = []) {
   }
 
   return rows;
+}
+
+function textUrlsFromSnapshot(snapshot = {}) {
+  const values = [snapshot.visibleText, ...(snapshot.lines || [])];
+  return uniqueStrings(
+    values
+      .flatMap((value) => String(value || "").match(TEXT_URL_RE) || [])
+      .map((value) => normalizeContactLink(value))
+      .filter(Boolean)
+      .filter(isUsefulContactLink)
+  );
+}
+
+function isUsefulContactLink(value) {
+  const text = cleanText(value);
+  if (!text) return false;
+  if (/^(mailto|tel):/i.test(text)) return true;
+
+  try {
+    const host = new URL(text).hostname.replace(/^www\./i, "").toLowerCase();
+    if (!host || RESOURCE_HOST_RE.test(host)) return false;
+    if (/(^|\.)facebook\.com$/i.test(host)) return false;
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 function detailsMap(rows) {
@@ -686,11 +773,11 @@ function extractCategory(lines, detailRows, pageName) {
   for (const line of (lines || []).slice(0, 28)) {
     const text = cleanText(line);
     if (!text || text === pageName || text.length > 90) continue;
-    if (/^(home|about|posts|reviews|photos|videos|more|message|follow|like|search|facebook)$/i.test(text)) continue;
+    if (/^(home|about|posts|reviews|photos|videos|more|message|send message|follow|like|search|facebook|see more|public)$/i.test(text)) continue;
     if (/\d|@|https?:\/\//.test(text)) continue;
-    if (/\b(followers?|likes?|reviews?|people follow|people like)\b/i.test(text)) continue;
-    if (/page\s*\u00b7/i.test(text)) return cleanText(text.replace(/^page\s*\u00b7\s*/i, ""));
-    if (/^[A-Za-z][A-Za-z &/.-]{2,60}$/.test(text)) return text;
+    if (/\b(followers?|likes?|reviews?|people follow|people like)\b/i.test(text) || /[\u0625\u0627]?\u0639\u062c\u0627\u0628|\u0645\u062a\u0627\u0628\u0639|\u0645\u0631\u0627\u062c\u0639/i.test(text)) continue;
+    if (/page\s*[\u00b7.]/i.test(text)) return cleanText(text.replace(/^page\s*[\u00b7.]\s*/i, ""));
+    if (/^[^\d@:/\\]{3,70}$/.test(text) && /[A-Za-z\u0600-\u06FF]/.test(text)) return text;
   }
 
   return "";
@@ -718,7 +805,7 @@ function extractAddress(lines, detailRows, context = {}) {
 
   const city = cleanText(context.city).toLowerCase();
   const country = cleanText(context.country).toLowerCase();
-  const addressHint = /\b(street|st\.|road|rd\.|avenue|ave\.|building|suite|floor|mall|plaza|square|district|governorate|city|location)\b/i;
+  const addressHint = /\b(street|st\.|road|rd\.|avenue|ave\.|building|suite|floor|mall|plaza|square|district|governorate|city|location)\b|\u0634\u0627\u0631\u0639|\u0637\u0631\u064a\u0642|\u0645\u064a\u062f\u0627\u0646|\u0645\u0648\u0644|\u0645\u062d\u0627\u0641\u0638\u0629|\u0645\u062f\u064a\u0646\u0629|\u062d\u064a|\u0627\u0644\u062f\u0648\u0631/i;
 
   for (const line of lines || []) {
     const text = cleanText(line);
@@ -732,6 +819,27 @@ function extractAddress(lines, detailRows, context = {}) {
   return "";
 }
 
+function extractRating(lines, detailRows) {
+  const detail = firstDetail(detailRows, "rating");
+  if (detail) return normalizeRatingText(detail);
+
+  for (const line of lines || []) {
+    const text = cleanText(line);
+    if (!text || text.length > 120) continue;
+    if (!/(rating|rated|stars?|out of 5|\/5|\u2605|\u2b50|\u0646\u062c\u0648\u0645|\u062a\u0642\u064a\u064a\u0645)/i.test(text)) continue;
+    const match = text.match(/\b([0-5](?:[\.,]\d{1,2})?)\b/);
+    if (match) return normalizeRatingText(match[1]);
+  }
+
+  return "";
+}
+
+function normalizeRatingText(value) {
+  const text = cleanText(value).replace(",", ".");
+  const match = text.match(/\b([0-5](?:\.\d{1,2})?)\b/);
+  return match ? match[1] : text;
+}
+
 function extractContactLinks(snapshot, detailRows) {
   const raw = [
     ...allDetailValues(detailRows, "website"),
@@ -739,6 +847,7 @@ function extractContactLinks(snapshot, detailRows) {
     ...allDetailValues(detailRows, "messenger"),
     ...allDetailValues(detailRows, "map_location"),
     ...allDetailValues(detailRows, "social_links"),
+    ...textUrlsFromSnapshot(snapshot),
     ...(snapshot.anchors || []).map((anchor) => anchor.href),
   ];
 
@@ -746,14 +855,7 @@ function extractContactLinks(snapshot, detailRows) {
     raw
       .map(normalizeContactLink)
       .filter(Boolean)
-      .filter((url) => {
-        try {
-          const host = new URL(url.replace(/^mailto:/i, "https://mail.local/").replace(/^tel:/i, "https://tel.local/")).hostname;
-          return !RESOURCE_HOST_RE.test(host);
-        } catch (_) {
-          return true;
-        }
-      })
+      .filter(isUsefulContactLink)
   );
 }
 
@@ -793,6 +895,7 @@ function imageScore(image, pageName) {
 function bestImages(snapshots, pageName) {
   const ranked = [];
   for (const snapshot of snapshots || []) {
+    if (snapshot.metaImage) ranked.push({ src: cleanText(snapshot.metaImage), score: 95000 });
     for (const image of snapshot.images || []) {
       const src = cleanText(image.src);
       const score = imageScore(image, pageName);
@@ -839,7 +942,7 @@ function parseSnapshot(snapshot, candidate = {}, context = {}) {
     likesCount,
     followersCount,
     reviewsCount: metricFromRowsOrLines(detailRows, lines, "reviews", "reviews", REVIEW_WORD_RE),
-    rating: firstDetail(detailRows, "rating"),
+    rating: extractRating(lines, detailRows),
     openingHours: firstDetail(detailRows, "hours"),
     priceRange: firstDetail(detailRows, "price_range"),
     servicesText: firstDetail(detailRows, "services"),
@@ -883,11 +986,13 @@ function parseSnapshots(snapshots, candidate = {}, context = {}) {
   });
 }
 
-async function scrapeSinglePage(page, candidate, context, log) {
+async function scrapeSinglePage(page, candidate, context, log, { shouldStop, isPaused } = {}) {
   const snapshots = [];
   const warnings = [];
 
   for (const detailUrl of detailUrlsFor(candidate.pageUrl)) {
+    if (!(await waitIfPaused(isPaused, shouldStop))) break;
+
     try {
       await navigateWithRetry(page, detailUrl, { timeoutMs: PAGE_NAV_TIMEOUT_MS });
       const text = await bodyText(page);
@@ -896,6 +1001,7 @@ async function scrapeSinglePage(page, candidate, context, log) {
         warnings.push("Page unavailable");
         break;
       }
+      if (!(await prepareDetailPageForSnapshot(page, shouldStop, isPaused))) break;
       snapshots.push(await snapshotPage(page));
     } catch (err) {
       if (err?.code === "FACEBOOK_PROTECTION_WALL") throw err;
@@ -1034,7 +1140,7 @@ async function collectFacebookPages({
 
       let scrapedPage;
       try {
-        scrapedPage = await scrapeSinglePage(page, candidate, { ...context, sourceSearchUrl: searchUrl }, log);
+        scrapedPage = await scrapeSinglePage(page, candidate, { ...context, sourceSearchUrl: searchUrl }, log, { shouldStop, isPaused });
       } catch (err) {
         if (err?.code === "FACEBOOK_PROTECTION_WALL") throw err;
         errors += 1;

@@ -203,6 +203,12 @@ async function startScraping() {
 
         const results = await window.electronAPI.scrapeWebsites(safeRows);
 
+        if (results?.[0]?.trialLimit) {
+            loading.value = false;
+            estimatedTime.value = 0;
+            return;
+        }
+
         router.push({
             name: "WebsitesResults",
             state: { results }

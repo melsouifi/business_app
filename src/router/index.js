@@ -1,6 +1,6 @@
 import { createRouter, createWebHashHistory } from "vue-router";
 import { auth, authReady  } from "../firebase";
-import { onAuthStateChanged } from "firebase/auth";
+import { getUsage } from "../services/trialUsageService";
 
 import Home from "../views/Home.vue";
 import FindLocations from "../views/FindLocations.vue";
@@ -19,6 +19,7 @@ import SendEmailsTest from "../views/SendEmailsTest.vue";
 import WsSendTest from "../views/WsSendTest.vue";
 import LogerViewer from "../views/LogViewer.vue";
 import FacebookGroups from "../views/FacebookGroups.vue";
+import FacebookMarketplace from "../views/FacebookMarketplace.vue";
 import FacebookPageSearch from "../views/FacebookPageSearch.vue";
 import WhatsAppCRM from "../views/WhatsAppCRM.vue";
 
@@ -28,6 +29,7 @@ const routes = [
   { path: "/scrape-websites", name: "ScrapeWebsites", component: ScrapeWebsites, meta: { requiresAuth: true } },
   { path: "/scrape-reviews", name: "ScrapeReviews", component: ScrapeReviews , meta: { requiresAuth: true }},
   { path: "/facebook-groups", name: "FacebookGroups", component: FacebookGroups, meta: { requiresAuth: true } },
+  { path: "/facebook-marketplace", name: "FacebookMarketplace", component: FacebookMarketplace, meta: { requiresAuth: true } },
   { path: "/facebook-page-search", name: "FacebookPageSearch", component: FacebookPageSearch, meta: { requiresAuth: true } },
   { path: "/results", name: "Results", component: ResultsView },
   { path: "/results2", name: "Results2", component: ResultsView },
@@ -51,22 +53,38 @@ const router = createRouter({
   routes
 });
 
+const publicPaths = new Set(["/login", "/current-data-view"]);
+const paymentPath = "/payment";
+
 router.beforeEach(async (to, from, next) => {
   await authReady; // Wait for auth state to load
   const user = auth.currentUser;
-  
-  if (to.path === "/current-data-view") {
+
+  if (to.path === "/login" && user) {
+    const state = await getUsage().catch(() => null);
+    next(state && !state.isLifetimeUser && state.trialExpired ? paymentPath : "/home");
+    return;
+  }
+
+  if (publicPaths.has(to.path)) {
     next();
     return;
   }
 
-  if (to.meta.requiresAuth && !user) {
+  if (!user) {
     next("/login");
-  } else if (to.path === "/login" && user) {
-    next("/home");
-  } else {
-    next();
+    return;
   }
+
+  if (to.path !== paymentPath) {
+    const state = await getUsage().catch(() => null);
+    if (state && !state.isLifetimeUser && state.trialExpired) {
+      next({ path: paymentPath, query: { trial: "expired" } });
+      return;
+    }
+  }
+
+  next();
 });
 
 export default router;
